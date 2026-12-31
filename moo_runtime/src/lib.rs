@@ -307,4 +307,71 @@ mod tests {
             moo_runtime_destroy(runtime);
         }
     }
+
+    #[test]
+    fn tick_normal_devuelve_delta_y_conserva_id_del_objetivo() {
+        let runtime = moo_runtime_create();
+        let frame = MooFrame {
+            now_ms: 10,
+            enabled: 1,
+            focused: 1,
+            attacking: 1,
+            eye_height: 1.62,
+            ..MooFrame::default()
+        };
+        let target = MooTarget {
+            id: 42,
+            x: 0.0,
+            y: 0.0,
+            z: 3.0,
+            height: 1.8,
+            eligible: 1,
+            visible: 1,
+        };
+        let mut output = MooOutput::default();
+        unsafe {
+            assert_eq!(moo_runtime_configure(runtime, 0, 90, 60, 30, 30, 0, 0), 0);
+            assert_eq!(moo_runtime_tick(runtime, &frame, &target, 1, &mut output), 1);
+            assert_eq!(output.kind, 1);
+            assert_eq!(output.target_id, 42);
+            assert!(output.yaw.is_finite());
+            assert!(output.pitch.is_finite());
+            moo_runtime_destroy(runtime);
+        }
+    }
+
+    #[test]
+    fn tick_silent_devuelve_rotacion_absoluta_sin_confundirla_con_delta() {
+        let runtime = moo_runtime_create();
+        let frame = MooFrame {
+            now_ms: 10,
+            enabled: 1,
+            focused: 1,
+            attacking: 1,
+            eye_height: 1.62,
+            yaw: 25.0,
+            pitch: -4.0,
+            ..MooFrame::default()
+        };
+        let target = MooTarget {
+            id: 77,
+            x: 0.0,
+            y: 0.0,
+            z: 3.0,
+            height: 1.8,
+            eligible: 1,
+            visible: 1,
+        };
+        let mut output = MooOutput::default();
+        unsafe {
+            assert_eq!(moo_runtime_configure(runtime, 1, 90, 60, 30, 30, 0, 0), 0);
+            assert_eq!(moo_runtime_tick(runtime, &frame, &target, 1, &mut output), 2);
+            assert_eq!(output.kind, 2);
+            assert_eq!(output.target_id, 77);
+            assert!(output.yaw.abs() < 1.0);
+            assert!(output.pitch.is_finite());
+            moo_runtime_destroy(runtime);
+        }
+    }
+
 }
