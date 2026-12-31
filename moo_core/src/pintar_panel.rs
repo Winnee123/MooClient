@@ -942,7 +942,7 @@ unsafe fn pintar_detalle(
             "aim_assist" => selector(
                 hdc,
                 mp.aim_modos,
-                ["normal", "silent", "human"],
+                ["normal", "silent N/D", "human"],
                 ModoAim::TODOS
                     .iter()
                     .position(|modo| *modo == cfg.aim_modo)

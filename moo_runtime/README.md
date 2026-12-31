@@ -1,6 +1,14 @@
 # Integración del runtime nativo
 
-Este crate entrega el motor de Aim Assist mediante una ABI C. No es un agente JNI ni un adaptador de Minecraft: el componente anfitrión debe obtener el estado real del juego y aplicar la salida.
+Este crate entrega Aim Assist y JumpReset mediante una ABI C para Aim Assist y los métodos JNI de `moo.MooNative`. El adaptador Forge obtiene el estado real del juego y aplica la salida. La DLL no busca la JVM ni lee memoria del proceso.
+
+## Puente JNI de Forge
+
+`moo.MooNative` expone `create`, `destroy`, `configure`, `aimTick` y `jumpTick`. Cada contexto tiene motores persistentes para Aim Assist y JumpReset. Un identificador destruido o desconocido devuelve `-1`; arrays o valores inválidos devuelven `-2`; un fallo interno devuelve `-3`. `create` devuelve cero si falla.
+
+`aimTick` recibe `player = [x, y, z, eyeHeight, yaw, pitch]`, `ids[N]`, `targets[N*4] = [x, y, z, height]`, `targetFlags[N]` (`1` elegible, `2` visible) y `output[2]`. Acepta hasta 4096 objetivos. Los bits de `flags` son: habilitado, foco, menú abierto, ataque, uso de objeto y minado (bits 0 a 5). Devuelve `0` sin ajuste, `1` para deltas de cámara y `2` para ángulos absolutos destinados al servidor. El adaptador no aplica `2` a la cámara.
+
+`jumpTick` recibe `hurtTime`, `delayMs` y `maxWaitMs` y devuelve `1` solo cuando corresponde pedir un salto. Sus bits de `flags` son: habilitado, en suelo, vivo, foco, menú abierto o pausa, agua, lava, montado y vuelo (bits 0 a 8). Debe llamarse una vez por tick con tiempo monotónico en milisegundos. `configure` conserva la adquisición de Aim Assist si los ajustes efectivos no cambian.
 
 ## Orden de integración
 
@@ -25,12 +33,10 @@ Este crate entrega el motor de Aim Assist mediante una ABI C. No es un agente JN
 - Ejecuta la aplicación de salida en el hilo/contexto que el cliente requiera. El runtime sólo calcula valores.
 - `moo_runtime_configure` limita los parámetros a los rangos admitidos por MooCore.
 
-## Lo que aún debe implementar el adaptador del juego
+## Adaptador del juego
 
-Para Minecraft 1.8.9 hacen falta, como mínimo, una conexión válida con la JVM del proceso, acceso al classloader correcto del cliente, resolución de las clases y campos de jugador/mundo/entidades de la distribución concreta, conversión de entidades a snapshots, y aplicación de deltas de cámara. Silent necesita además una integración de paquetes compatible y separada.
-
-No se debe asumir que los nombres MCP están presentes en Lunar u otra distribución: pueden estar ofuscados, remapeados o cargados por un classloader propio. Tampoco es seguro llamar a `FindClass` desde cualquier hilo nativo y esperar que encuentre clases del cliente. El adaptador debe resolver las clases desde el classloader de juego y respetar el ciclo/hilo del cliente.
+`moo_forge` aporta el adaptador para Minecraft Forge 1.8.9. La ruta JNI requiere que el juego cargue ese mod; una instalación de Lunar sin Forge no puede cargar el JAR. Silent todavía requiere una integración de paquetes separada.
 
 ## Estado
 
-La ABI y el motor Rust están implementados en este repositorio. No hay todavía un adaptador JVM/Minecraft ni una fuente de snapshots reales. Por ello, Aim Assist sigue siendo **no integrado in-game**. La compilación y las pruebas deben ejecutarse en Windows con la toolchain Rust antes de distribuir la DLL.
+La ABI, el puente JNI y ambos motores están implementados. Las pruebas Rust y una llamada JNI real desde JDK 8 verifican el intercambio de arrays y las respuestas. La ejecución dentro de Minecraft debe verificarse con el mod Forge y el cliente objetivo antes de distribuirla.

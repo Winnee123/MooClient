@@ -13,6 +13,7 @@ use std::{
 
 mod acceso;
 mod carga_dll;
+mod complemento;
 mod estilo;
 mod idioma;
 use acceso::Fase;
@@ -264,9 +265,34 @@ impl Moo {
                     self.estado_cliente =
                         login::EstadoCliente::Cargado(carga_dll::Modulo::MooClient);
                     if !cfg!(test) {
-                        match moo_core::Control::iniciar(minecraft::es_ventana_del_juego) {
-                            Ok(control) => self.hud = Some(control),
-                            Err(e) => self.error_hud(e.to_string()),
+                        match complemento::instalar() {
+                            Ok(reinicio) => {
+                                match moo_core::Control::iniciar(minecraft::es_ventana_del_juego) {
+                                    Ok(control) => {
+                                        self.hud = Some(control);
+                                        let mensaje = if reinicio {
+                                            self.idioma.texto(
+                                            "Complemento instalado. Reinicia Minecraft con Forge 1.8.9 para activar Aim Assist y Jump Reset.",
+                                            "Mod installed. Restart Minecraft with Forge 1.8.9 to enable Aim Assist and Jump Reset.",
+                                        )
+                                        } else {
+                                            self.idioma.texto(
+                                            "Abre Minecraft con Forge 1.8.9 para usar Aim Assist y Jump Reset.",
+                                            "Launch Minecraft with Forge 1.8.9 to use Aim Assist and Jump Reset.",
+                                        )
+                                        };
+                                        self.notificacion = Some(login::Notificacion::nueva(
+                                            "MooClient Forge 1.8.9",
+                                            mensaje,
+                                            Duration::from_secs(12),
+                                        ));
+                                    }
+                                    Err(e) => self.error_hud(e.to_string()),
+                                }
+                            }
+                            Err(e) => self.error_hud(format!(
+                                "No se pudo instalar el complemento Forge: {e}"
+                            )),
                         }
                     }
                 }
@@ -274,6 +300,9 @@ impl Moo {
             Accion::ElegirModulo(modulo) if estado == Vista::Miembro && self.miembro => {
                 self.hud = None;
                 self.estado_cliente = login::EstadoCliente::Cargando(modulo);
+                if modulo == carga_dll::Modulo::Slinky {
+                    self.minecraft.actualizar(true);
+                }
                 self.prueba_dll.iniciar(modulo);
             }
             Accion::CerrarSesion if estado == Vista::Miembro => self.cancelar_o_salir(),
@@ -296,7 +325,6 @@ impl Moo {
 impl eframe::App for Moo {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let estado = self.estado();
-        self.minecraft.actualizar(self.miembro);
         if let Some(hud) = &mut self.hud {
             ctx.request_repaint_after(Duration::from_millis(500));
             if let Some(resultado) = hud.resultado() {

@@ -329,7 +329,6 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
         Some(Hover::AimModo(i)) => {
             let modo = match i {
                 0 => ModoAim::Normal,
-                1 => ModoAim::Silent,
                 2 => ModoAim::Human,
                 _ => return efecto,
             };
@@ -711,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn seleccion_aim_pendiente_permite_ajustes_sin_activar_el_modulo() {
+    fn seleccion_aim_permite_ajustes_y_activar_el_modulo() {
         let (w, h) = (1280, 720);
         let mut st = estado_con_menu(w, h);
         st.pestana = Categoria::Combat;
@@ -728,6 +727,9 @@ mod tests {
 
         let mut pagina = layout_modulos_pagina(&lp, st.pestana, 0, Some(aim), &st.config, st.ritmo);
         assert!(pagina.filas.is_empty());
+        let silent = pagina.aim_modos[1];
+        assert!(!clic_abajo(&mut st, w, h, silent.l + 4, silent.t + 4).guardar);
+        assert_eq!(st.config.aim_modo, ModoAim::Normal);
         let human = pagina.aim_modos[2];
         assert!(clic_abajo(&mut st, w, h, human.l + 4, human.t + 4).guardar);
         assert_eq!(st.config.aim_modo, ModoAim::Human);
@@ -746,7 +748,7 @@ mod tests {
         assert_eq!(st.config.aim_human.variacion_pct, RANGOS_AIM[5].1);
         assert_eq!(st.config.aim_normal.variacion_pct, 0);
         assert!(
-            !clic_abajo(
+            clic_abajo(
                 &mut st,
                 w,
                 h,
@@ -755,7 +757,7 @@ mod tests {
             )
             .guardar
         );
-        assert!(!st.config.modulo_activo(aim));
+        assert!(st.config.modulo_activo(aim));
         assert_eq!(st.modulo_seleccionado, Some(aim));
 
         let back = pagina.volver;

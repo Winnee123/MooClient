@@ -25,7 +25,23 @@ fn prueba(nombre: &str) -> App {
         clics: Pulsaciones::default(),
         auto_clicker: AutoClicker::default(),
         diagnostico_auto_clicker: DiagnosticoAutoClicker::default(),
+        ultimo_estado_hud: None,
+        estado_hud_pid: 0,
+        estado_hud_menu: false,
     }
+}
+
+#[test]
+fn el_menu_envia_estado_al_complemento_del_juego() {
+    let mut app = prueba("estado-hud");
+    let ruta = app.dir.join("hud-4242.state");
+    let ahora = Instant::now();
+    app.sincronizar_menu_juego(4242, ahora);
+    assert_eq!(fs::read_to_string(&ruta).unwrap(), "1");
+    app.st.menu_abierto = false;
+    app.sincronizar_menu_juego(4242, ahora + Duration::from_millis(1));
+    assert_eq!(fs::read_to_string(&ruta).unwrap(), "0");
+    fs::remove_dir_all(&app.dir).unwrap();
 }
 
 #[test]
@@ -75,7 +91,7 @@ fn el_panel_no_presenta_pendientes_como_funcionales() {
                 layout_modulos_pagina(&lp, cat, scroll, None, &app.st.config, app.st.ritmo);
             for fila in pagina.filas {
                 let m = MODULOS[fila.indice];
-                if m.motor() == Motor::Local {
+                if m.disponible() {
                     continue;
                 }
                 let x = fila.caja.l + 5;
@@ -99,7 +115,7 @@ fn el_panel_no_presenta_pendientes_como_funcionales() {
         }
         let pendientes = MODULOS
             .iter()
-            .filter(|m| m.categoria == cat && m.motor() != Motor::Local)
+            .filter(|m| m.categoria == cat && !m.disponible())
             .count();
         assert_eq!(vistos.len(), pendientes, "{cat:?}");
     }
@@ -154,7 +170,7 @@ fn boton_importar_usa_el_perfil_elegido_y_el_overlay_es_arraylist() {
 
 #[test]
 fn compatibilidad_del_catalogo_y_controles() {
-    let mut totales = [0; 2];
+    let mut totales = [0; 3];
     for m in &MODULOS {
         totales[m.motor() as usize] += 1;
         if m.motor() != Motor::Pendiente {
@@ -165,7 +181,7 @@ fn compatibilidad_del_catalogo_y_controles() {
             );
         }
     }
-    assert_eq!(totales, [46, 21]);
+    assert_eq!(totales, [46, 2, 20]);
     for (w, h) in [(320, 320), (410, 390), (640, 430), (854, 480), (1280, 720)] {
         let lp = layout_panel(w, h);
         let mp = layout_modulos_pagina(

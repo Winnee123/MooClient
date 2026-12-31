@@ -63,6 +63,7 @@ pub struct Modulo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Motor {
     Local,
+    Forge,
     Pendiente,
 }
 
@@ -91,26 +92,27 @@ impl Modulo {
             | "name_tags" | "no_hurt_cam" | "player_esp" | "pointers" | "trajectories" => {
                 Motor::Local
             }
-            // Estos módulos necesitan datos y cambios en el ciclo de Minecraft.
-            // El HUD local aún no dispone de un adaptador para ellos.
-            "aim_assist" | "no_hit_delay" | "no_jump_delay" => Motor::Pendiente,
+            // El complemento Forge de MooClient lee la configuración y ejecuta
+            // estos módulos desde el ciclo del juego.
+            "aim_assist" | "jump_reset" => Motor::Forge,
+            "no_hit_delay" | "no_jump_delay" => Motor::Pendiente,
             // Pendiente: no hay implementación conectada al juego.
             _ => Motor::Pendiente,
         }
     }
 
     pub fn disponible(&self) -> bool {
-        self.motor() == Motor::Local
+        self.motor() != Motor::Pendiente
     }
 }
 
-/// Los 67 módulos de Slinky detectados por sus símbolos `get_*_module()`.
-pub static MODULOS: [Modulo; 67] = [
+/// Los 67 identificadores originales más Jump Reset, propio de MooClient.
+pub static MODULOS: [Modulo; 68] = [
     // Combat (17)
     Modulo {
         id: "aim_assist",
         nombre: "aim assist",
-        descripcion: "pulls your crosshair towards other players.",
+        descripcion: "pulls your crosshair towards other players in Forge 1.8.9.",
         categoria: Categoria::Combat,
     },
     Modulo {
@@ -513,10 +515,15 @@ pub static MODULOS: [Modulo; 67] = [
         descripcion: "modifies the speed the game runs at.",
         categoria: Categoria::Utility,
     },
+    Modulo {
+        id: "jump_reset",
+        nombre: "jump reset",
+        descripcion: "jumps once after a hit in Forge 1.8.9.",
+        categoria: Categoria::Move,
+    },
 ];
 
-/// Muestra primero Aim Assist para permitir editar sus ajustes aunque la
-/// conexión al juego esté pendiente. Después van los módulos disponibles.
+/// Muestra primero Aim Assist y después los demás módulos disponibles.
 pub fn indices_de(categoria: Categoria) -> Vec<usize> {
     let mut indices: Vec<_> = MODULOS
         .iter()
@@ -536,7 +543,7 @@ pub fn indices_de(categoria: Categoria) -> Vec<usize> {
     indices
 }
 
-/// Busca un módulo por su identificador de Slinky.
+/// Busca un módulo por su identificador de configuración.
 pub fn indice_por_id(id: &str) -> Option<usize> {
     MODULOS.iter().position(|m| m.id == id)
 }
@@ -547,11 +554,11 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn el_registro_conserva_los_67_modulos_de_slinky() {
-        assert_eq!(MODULOS.len(), 67);
+    fn el_registro_conserva_los_67_modulos_y_anade_jump_reset() {
+        assert_eq!(MODULOS.len(), 68);
         assert_eq!(indices_de(Categoria::Combat).len(), 17);
         assert_eq!(indices_de(Categoria::Visual).len(), 15);
-        assert_eq!(indices_de(Categoria::Move).len(), 10);
+        assert_eq!(indices_de(Categoria::Move).len(), 11);
         assert_eq!(indices_de(Categoria::Block).len(), 7);
         assert_eq!(indices_de(Categoria::Utility).len(), 9);
         assert_eq!(indices_de(Categoria::Player).len(), 9);
@@ -568,6 +575,7 @@ mod tests {
             assert_ne!(m.categoria, Categoria::Hud);
         }
         assert_eq!(indice_por_id("aim_assist"), Some(0));
+        assert!(indice_por_id("jump_reset").is_some());
         assert_eq!(
             indice_por_id("auto_clicker").map(|i| MODULOS[i].nombre),
             Some("auto clicker")

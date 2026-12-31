@@ -8,6 +8,7 @@ mod estado;
 mod grafico;
 mod hud;
 mod imgui_renderer;
+pub mod jump_reset;
 mod modules;
 mod panel;
 mod perfiles;
@@ -165,6 +166,9 @@ struct App {
     clics: Pulsaciones,
     auto_clicker: AutoClicker,
     diagnostico_auto_clicker: DiagnosticoAutoClicker,
+    ultimo_estado_hud: Option<Instant>,
+    estado_hud_pid: u32,
+    estado_hud_menu: bool,
 }
 
 impl Default for App {
@@ -183,11 +187,35 @@ impl Default for App {
             clics: Pulsaciones::default(),
             auto_clicker: AutoClicker::default(),
             diagnostico_auto_clicker: DiagnosticoAutoClicker::default(),
+            ultimo_estado_hud: None,
+            estado_hud_pid: 0,
+            estado_hud_menu: false,
         }
     }
 }
 
 impl App {
+    fn sincronizar_menu_juego(&mut self, pid: u32, ahora: Instant) {
+        if pid == 0 {
+            return;
+        }
+        let menu = self.st.menu_abierto;
+        let vencido = self
+            .ultimo_estado_hud
+            .is_none_or(|anterior| ahora.duration_since(anterior) >= Duration::from_millis(100));
+        if (vencido || self.estado_hud_pid != pid || self.estado_hud_menu != menu)
+            && escribir_archivo(
+                &self.dir.join(format!("hud-{pid}.state")),
+                if menu { "1" } else { "0" },
+            )
+            .is_ok()
+        {
+            self.ultimo_estado_hud = Some(ahora);
+            self.estado_hud_pid = pid;
+            self.estado_hud_menu = menu;
+        }
+    }
+
     /// Las ilustraciones ImGui usan el mismo estado y las mismas cajas que el
     /// panel interactivo; no mantienen una segunda configuración de controles.
     fn pintar_imgui(&self, ui: &imgui::Ui, w: i32, h: i32) {
@@ -335,6 +363,7 @@ impl App {
     }
     fn tick(&mut self, pid: u32) -> bool {
         let ahora = Instant::now();
+        self.sincronizar_menu_juego(pid, ahora);
         let mut pintar = false;
         if self.aviso.as_ref().is_some_and(|a| ahora >= a.1) {
             self.aviso = None;

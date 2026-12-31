@@ -436,7 +436,7 @@ pub fn hit_test_menu(
         }
         for (i, caja) in mp.aim_modos.iter().enumerate() {
             if caja.contiene(x, y) {
-                return Some(Hover::AimModo(i));
+                return (i != 1).then_some(Hover::AimModo(i));
             }
         }
         if mp.perfil.contiene(x, y) {
@@ -781,7 +781,10 @@ mod tests {
                     }
                     for (i, caja) in mp.aim_modos.iter().enumerate() {
                         if id == "aim_assist" {
-                            assert_eq!(hit(caja.l + 4, caja.t + 5), Some(Hover::AimModo(i)));
+                            assert_eq!(
+                                hit(caja.l + 4, caja.t + 5),
+                                (i != 1).then_some(Hover::AimModo(i))
+                            );
                         }
                     }
                     let mut controles = vec![

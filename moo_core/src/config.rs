@@ -14,6 +14,7 @@ pub const AIM_VELOCIDAD_MIN: u32 = 1; // decimas de grado por tick
 pub const AIM_VELOCIDAD_MAX: u32 = 100;
 pub const AIM_REACCION_MAX: u32 = 300; // milisegundos
 pub const AIM_VARIACION_MAX: u32 = 50; // porcentaje
+pub const JUMP_RESET_ESPERA_MAX: u32 = 2000; // milisegundos
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ActivacionAutoClicker {
@@ -225,6 +226,8 @@ pub struct Config {
     pub aim_normal: AjustesAim,
     pub aim_silent: AjustesAim,
     pub aim_human: AjustesAim,
+    pub jump_reset_delay_ms: u32,
+    pub jump_reset_max_wait_ms: u32,
 }
 
 impl Default for Config {
@@ -253,6 +256,8 @@ impl Default for Config {
             aim_normal: AjustesAim::NORMAL,
             aim_silent: AjustesAim::SILENT,
             aim_human: AjustesAim::HUMAN,
+            jump_reset_delay_ms: 0,
+            jump_reset_max_wait_ms: 180,
         }
     }
 }
@@ -361,8 +366,9 @@ impl Config {
             }
         }
         cfg.aim_modo = match leer_valor(texto, "aim_modo") {
-            Some("\"silent\"") => ModoAim::Silent,
             Some("\"human\"") => ModoAim::Human,
+            // La integración Forge actual sólo aplica rotaciones de cámara.
+            // Una configuración anterior de Silent vuelve a Normal.
             _ => ModoAim::Normal,
         };
         for (modo, ajustes) in [
@@ -385,6 +391,13 @@ impl Config {
             }
             ajustes.limitar();
         }
+        if let Some(v) = leer_entero(texto, "jump_reset_delay_ms") {
+            cfg.jump_reset_delay_ms = v.clamp(0, JUMP_RESET_ESPERA_MAX as i32) as u32;
+        }
+        if let Some(v) = leer_entero(texto, "jump_reset_max_wait_ms") {
+            cfg.jump_reset_max_wait_ms = v.clamp(0, JUMP_RESET_ESPERA_MAX as i32) as u32;
+        }
+        cfg.jump_reset_delay_ms = cfg.jump_reset_delay_ms.min(cfg.jump_reset_max_wait_ms);
         for (i, modulo) in MODULOS.iter().enumerate() {
             let clave = format!("mod_{}", modulo.id);
             if let Some(v) = leer_bool(texto, &clave) {
@@ -461,7 +474,12 @@ impl Config {
             TECLA_AUTO_CLICKER_POR_DEFECTO
         };
         salida.push_str(&format!("  \"auto_clicker_key\": {tecla},\n"));
-        salida.push_str(&format!("  \"aim_modo\": \"{}\",\n", self.aim_modo.clave()));
+        let modo_jugable = if self.aim_modo == ModoAim::Silent {
+            ModoAim::Normal
+        } else {
+            self.aim_modo
+        };
+        salida.push_str(&format!("  \"aim_modo\": \"{}\",\n", modo_jugable.clave()));
         for (modo, mut ajustes) in [
             (ModoAim::Normal, self.aim_normal),
             (ModoAim::Silent, self.aim_silent),
@@ -480,6 +498,10 @@ impl Config {
                 salida.push_str(&format!("  \"{prefijo}_{sufijo}\": {valor},\n"));
             }
         }
+        let espera = self.jump_reset_max_wait_ms.min(JUMP_RESET_ESPERA_MAX);
+        let retraso = self.jump_reset_delay_ms.min(espera);
+        salida.push_str(&format!("  \"jump_reset_delay_ms\": {retraso},\n"));
+        salida.push_str(&format!("  \"jump_reset_max_wait_ms\": {espera},\n"));
         for (i, modulo) in MODULOS.iter().enumerate() {
             let activo = if modulo.id == "mod_overlay" {
                 self.arraylist
@@ -598,7 +620,7 @@ mod tests {
         let cfg = Config::default();
         assert!(cfg.watermark && cfg.arraylist && cfg.keystrokes);
         assert_eq!(cfg.acento, ACENTO_POR_DEFECTO);
-        assert_eq!(cfg.modulos.len(), 67);
+        assert_eq!(cfg.modulos.len(), MODULOS.len());
         assert!(cfg.modulos.iter().all(|activo| !*activo));
         assert_eq!(Config::parsear("{}"), cfg);
         assert_eq!(Config::parsear("texto inválido"), cfg);
@@ -616,7 +638,7 @@ mod tests {
             pos_keystrokes: Posicion { x: 30, y: 500 },
             pos_debug: Posicion { x: 20, y: 120 },
             pos_notifications: Posicion::AUTO,
-            modulos: vec![false; 67],
+            modulos: vec![false; MODULOS.len()],
             auto_clicker_activacion: ActivacionAutoClicker::Toggle,
             auto_clicker_cps_modo: CpsAutoClicker::Range,
             auto_clicker_patron: PatronClic::Jitter,
@@ -640,6 +662,8 @@ mod tests {
                 variacion_pct: 26,
                 ..AjustesAim::HUMAN
             },
+            jump_reset_delay_ms: 40,
+            jump_reset_max_wait_ms: 250,
         };
         cfg.alternar_modulo(2);
         cfg.alternar_modulo(30);
@@ -664,6 +688,8 @@ mod tests {
         assert!(json.contains("\"aim_silent_fov\": 17"));
         assert!(json.contains("\"aim_human_reaccion\": 145"));
         assert!(json.contains("\"aim_human_variacion\": 26"));
+        assert!(json.contains("\"jump_reset_delay_ms\": 40"));
+        assert!(json.contains("\"jump_reset_max_wait_ms\": 250"));
         assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
         // Un JSON viejo sin los campos nuevos mantiene los valores por defecto.
         let viejo = "{\"watermark\": true, \"arraylist\": false, \"keystrokes\": false}";
@@ -704,7 +730,7 @@ mod tests {
         let mut cfg = Config::parsear(
             r#"{"aim_modo":"silent","aim_normal_fov":120,"aim_normal_alcance":-9,"aim_silent_fov":18,"aim_silent_yaw":0,"aim_human_reaccion":999,"aim_human_variacion":999}"#,
         );
-        assert_eq!(cfg.aim_modo, ModoAim::Silent);
+        assert_eq!(cfg.aim_modo, ModoAim::Normal);
         assert_eq!(cfg.aim_normal.fov_grados, AIM_FOV_MAX);
         assert_eq!(cfg.aim_normal.alcance_decimas, AIM_ALCANCE_MIN);
         assert_eq!(cfg.aim_silent.fov_grados, 18);
@@ -745,7 +771,15 @@ mod tests {
         let i = crate::modules::indice_por_id("notifications").unwrap();
         assert!(cfg.alternar_modulo(i));
         assert!(cfg.modulo_activo(i));
-        assert!(!cfg.modulo_activo(0));
+        let aim = crate::modules::indice_por_id("aim_assist").unwrap();
+        let jump = crate::modules::indice_por_id("jump_reset").unwrap();
+        assert!(cfg.alternar_modulo(aim));
+        assert!(cfg.alternar_modulo(jump));
+        let json = cfg.a_json();
+        assert!(json.contains("\"mod_aim_assist\": true"));
+        assert!(json.contains("\"mod_jump_reset\": true"));
+        assert!(Config::parsear(&json).activo("jump_reset"));
+        assert!(cfg.modulo_activo(0));
         cfg.fijar_pos_hud(2, 44, 55);
         assert_eq!(cfg.pos_hud(2), Posicion { x: 44, y: 55 });
     }
