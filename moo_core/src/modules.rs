@@ -104,8 +104,8 @@ impl Modulo {
     }
 }
 
-/// Los 67 módulos de Slinky detectados por sus símbolos `get_*_module()`.
-pub static MODULOS: [Modulo; 67] = [
+/// Los 67 módulos de referencia de Slinky y los módulos propios de MooClient.
+pub static MODULOS: [Modulo; 68] = [
     // Combat (17)
     Modulo {
         id: "aim_assist",
@@ -332,6 +332,12 @@ pub static MODULOS: [Modulo; 67] = [
         categoria: Categoria::Move,
     },
     Modulo {
+        id: "jump_reset",
+        nombre: "jump reset",
+        descripcion: "salta al recibir daño cuando el jugador vuelve al suelo.",
+        categoria: Categoria::Move,
+    },
+    Modulo {
         id: "no_slow",
         nombre: "no slow",
         descripcion: "removes slowdown while using items.",
@@ -547,11 +553,11 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn el_registro_conserva_los_67_modulos_de_slinky() {
-        assert_eq!(MODULOS.len(), 67);
+    fn el_registro_conserva_los_modulos_y_anade_jump_reset() {
+        assert_eq!(MODULOS.len(), 68);
         assert_eq!(indices_de(Categoria::Combat).len(), 17);
         assert_eq!(indices_de(Categoria::Visual).len(), 15);
-        assert_eq!(indices_de(Categoria::Move).len(), 10);
+        assert_eq!(indices_de(Categoria::Move).len(), 11);
         assert_eq!(indices_de(Categoria::Block).len(), 7);
         assert_eq!(indices_de(Categoria::Utility).len(), 9);
         assert_eq!(indices_de(Categoria::Player).len(), 9);
