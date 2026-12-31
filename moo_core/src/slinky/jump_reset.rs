@@ -189,11 +189,12 @@ mod tests {
     fn no_actua_en_agua_montura_o_si_pierde_el_foco() {
         let settings = Settings::default();
 
-        for mutate in [
-            |s: &mut Snapshot| s.in_water = true,
-            |s: &mut Snapshot| s.riding = true,
-            |s: &mut Snapshot| s.focused = false,
-        ] {
+        let mutations: [fn(&mut Snapshot); 3] = [
+            |s| s.in_water = true,
+            |s| s.riding = true,
+            |s| s.focused = false,
+        ];
+        for mutate in mutations {
             let mut module = JumpReset::new();
             let mut state = snapshot(8, true);
             mutate(&mut state);
