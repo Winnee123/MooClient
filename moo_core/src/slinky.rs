@@ -9,6 +9,7 @@
 pub mod combat;
 pub mod conexion;
 pub mod free_look;
+pub mod jump_reset;
 pub mod movement;
 pub mod player_mods;
 pub mod use_items;
