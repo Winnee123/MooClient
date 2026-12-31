@@ -38,5 +38,16 @@ jobs:
       - name: Test MooCore
         run: cargo test --manifest-path moo_core/Cargo.toml
 
+      - name: Test Moo runtime
+        run: cargo test --manifest-path moo_runtime/Cargo.toml
+
       - name: Build Moo runtime DLL
         run: cargo build --manifest-path moo_runtime/Cargo.toml --release
+
+      - name: Upload native runtime DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: moo-runtime-windows-x64
+          path: moo_runtime/target/release/moo_runtime.dll
+          if-no-files-found: error
+          retention-days: 14
