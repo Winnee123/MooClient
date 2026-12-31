@@ -445,7 +445,7 @@ pub fn hit_test_menu(
             return Some(Hover::Volver);
         }
         if let Some(i) =
-            seleccion.filter(|&i| mp.interruptor.contiene(x, y) && MODULOS[i].disponible())
+            seleccion.filter(|&i| mp.interruptor.contiene(x, y) && cfg.modulo_disponible(i))
         {
             return Some(Hover::InterruptorModulo(i));
         }
@@ -506,7 +506,7 @@ pub fn hit_test_menu(
         for fila in &mp.filas {
             if fila.caja.contiene(x, y) {
                 let modulo = &MODULOS[fila.indice];
-                if modulo.disponible() && modulo.id != "gui" {
+                if cfg.modulo_disponible(fila.indice) && modulo.id != "gui" {
                     let interruptor = caja_interruptor(fila.caja);
                     let zona = Caja::nueva(
                         interruptor.l - 6,

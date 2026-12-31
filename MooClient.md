@@ -18,13 +18,13 @@ MooClient.exe / HUD ── config.json ──► agente Java al inicio de Lunar
 ```
 
 `moo_agent` resuelve los miembros de Minecraft 1.8.9 por reflexión en la JVM
-iniciada por Lunar. El argumento `-javaagent` debe configurarse en un perfil
-de Lunar antes de iniciar la partida; el EXE ya extrae el agente integrado,
-pero todavía no configura ese argumento automáticamente. La sesión de juego
-abierta previamente no puede cargarlo a posteriori.
+iniciada por Lunar. Al seleccionar MooClient, el EXE extrae el agente, añade
+su argumento `-javaagent` a un perfil estándar Lunar 1.8.9 sin Forge y abre
+ese perfil. Para instalarlo deben estar cerrados el juego y el launcher de
+Lunar: una sesión ya abierta no puede cargar el agente a posteriori.
 
 El launcher solo indica que MooClient está activo después de recibir un
-`bridge.status` reciente con ticks de mundo. Los contadores `aim_applied` y
+`bridge.status` reciente con el PID del juego y ticks de mundo. Los contadores `aim_applied` y
 `jump_applied` permiten comprobar acciones reales sin guardar datos de
 jugadores. El modo Silent permanece deshabilitado porque necesita un adaptador
 de paquetes; Normal y Human aplican deltas de cámara.
@@ -33,9 +33,13 @@ de paquetes; Normal y Human aplican deltas de cámara.
 
 Pasaron las pruebas Rust, las llamadas JNI con Java 8 y con la JRE 17 de Lunar,
 la resolución de miembros del JAR vanilla 1.8.9 y una partida sintética que
-verificó giro de cámara y un único Jump Reset. **Todavía no se ha validado el
-agente dentro de Lunar 1.8.9 sin Forge ni frente a un jugador real.** Los
-módulos siguen marcados como pendientes en el HUD hasta completar esa prueba.
+verificó giro de cámara y un único Jump Reset. El puente se conectó a Lunar
+1.8.9 sin Forge y el usuario confirmó que Aim Assist apuntaba. Tras observar
+temblor en el seguimiento, el modo Human filtra la dirección del objetivo,
+amortigua las correcciones pequeñas y mantiene el objetivo cuando dos jugadores
+están casi alineados. Hay pruebas de estabilidad con realimentación de cámara;
+el ajuste nuevo aún requiere una comprobación visual en Lunar. Jump Reset aún
+no se ha verificado en una partida real.
 
 ## Compilación
 

@@ -120,25 +120,27 @@ fn elegir<'a>(
     ajustes: AjustesAim,
     anterior: Option<&str>,
 ) -> Option<Candidato<'a>> {
-    objetivos
+    let mejor = objetivos
         .iter()
         .filter_map(|&t| candidato(j, t, ajustes))
         .min_by(|a, b| {
-            // Una pequeña preferencia por el objetivo actual reduce saltos
-            // entre dos jugadores casi alineados con la mira.
-            let puntuacion = |c: &Candidato<'_>| {
-                c.error_angular
-                    * if Some(c.objetivo) == anterior {
-                        0.88
-                    } else {
-                        1.0
-                    }
-            };
-            puntuacion(a)
-                .total_cmp(&puntuacion(b))
+            a.error_angular
+                .total_cmp(&b.error_angular)
                 .then_with(|| a.distancia.total_cmp(&b.distancia))
                 .then_with(|| a.objetivo.cmp(b.objetivo))
-        })
+        })?;
+    let Some(anterior) = anterior else { return Some(mejor) };
+    let actual = objetivos
+        .iter()
+        .filter_map(|&t| candidato(j, t, ajustes))
+        .find(|c| c.objetivo == anterior);
+    match actual {
+        // Evita alternar entre jugadores cercanos a la mira. Un nuevo objetivo
+        // debe mejorar el error de forma apreciable para romper el seguimiento.
+        Some(actual) if mejor.objetivo != anterior
+            && mejor.error_angular + 0.5 >= actual.error_angular * 0.7 => Some(actual),
+        _ => Some(mejor),
+    }
 }
 
 fn semilla_objetivo(id: &str) -> u64 {
@@ -160,6 +162,7 @@ pub struct AimAssist {
     semilla: u64,
     deriva_yaw: f64,
     deriva_pitch: f64,
+    direccion_filtrada: Option<(f64, f64)>,
 }
 
 impl AimAssist {
@@ -226,6 +229,7 @@ impl AimAssist {
             self.semilla = (semilla_objetivo(c.objetivo) ^ frame.ahora_ms).max(1);
             self.deriva_yaw = 0.0;
             self.deriva_pitch = 0.0;
+            self.direccion_filtrada = Some((c.yaw, c.pitch));
         }
         match modo {
             ModoAim::Silent => {
@@ -251,24 +255,36 @@ impl AimAssist {
                 })
             }
             ModoAim::Human => {
+                let anterior = self.ultimo_ms.unwrap_or(frame.ahora_ms);
+                let dt = frame.ahora_ms.saturating_sub(anterior).min(100) as f64;
+                let mezcla = 1.0 - (-dt / 140.0).exp();
+                let (yaw_anterior, pitch_anterior) =
+                    self.direccion_filtrada.unwrap_or((c.yaw, c.pitch));
+                let yaw_filtrado = envolver_angulo(
+                    yaw_anterior + envolver_angulo(c.yaw - yaw_anterior) * mezcla,
+                );
+                let pitch_filtrado = pitch_anterior + (c.pitch - pitch_anterior) * mezcla;
+                self.direccion_filtrada = Some((yaw_filtrado, pitch_filtrado));
                 if frame.ahora_ms.saturating_sub(self.adquirido_ms) < ajustes.reaccion_ms as u64 {
                     self.ultimo_ms = Some(frame.ahora_ms);
                     return None;
                 }
                 self.actualizar_deriva(frame.ahora_ms);
                 let variacion = ajustes.variacion_pct as f64 / 100.0;
-                let acercamiento = (c.error_angular / 12.0).clamp(0.18, 1.0);
+                let error_yaw = envolver_angulo(yaw_filtrado - frame.jugador.yaw);
+                let error_pitch = pitch_filtrado - frame.jugador.pitch;
+                let error = error_yaw.hypot(error_pitch);
+                let acercamiento = (error / 12.0).clamp(0.18, 1.0);
                 let limite_yaw = ajustes.yaw_decimas as f64 / 10.0
                     * acercamiento
                     * (1.0 + self.deriva_yaw * variacion);
                 let limite_pitch = ajustes.pitch_decimas as f64 / 10.0
                     * acercamiento
                     * (1.0 + self.deriva_pitch * variacion);
-                // La desviación del objetivo es subgrado y disminuye al
-                // acercarse al centro; evita saltos de ruido frame a frame.
-                let desviacion = variacion * acercamiento * 0.8;
-                let yaw = c.delta_yaw + self.deriva_yaw * desviacion;
-                let pitch = c.delta_pitch + self.deriva_pitch * desviacion;
+                // El error reducido suaviza los últimos grados. Una zona
+                // muerta evita corregir ruido subgrado del movimiento remoto.
+                let yaw = if error_yaw.abs() <= 0.1 { 0.0 } else { error_yaw * 0.45 };
+                let pitch = if error_pitch.abs() <= 0.1 { 0.0 } else { error_pitch * 0.45 };
                 Some(SalidaAim::Camara {
                     objetivo: c.objetivo,
                     delta_yaw: yaw.clamp(-limite_yaw, limite_yaw),

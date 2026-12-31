@@ -336,6 +336,14 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
             };
             efecto.guardar = st.config.aim_modo != modo;
             st.config.aim_modo = modo;
+            if modo == ModoAim::Silent {
+                if let Some(aim) = crate::modules::indice_por_id("aim_assist") {
+                    if st.config.modulos[aim] {
+                        st.config.modulos[aim] = false;
+                        efecto.guardar = true;
+                    }
+                }
+            }
             st.scroll = 0;
         }
         Some(Hover::AimSlider(i)) if ajuste_aim_visible(st.config.aim_modo, i) => {
@@ -361,7 +369,7 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
             }
         }
         Some(Hover::InterruptorModulo(indice)) => {
-            if crate::modules::MODULOS[indice].disponible() {
+            if st.config.modulo_disponible(indice) {
                 st.config.alternar_modulo(indice);
                 efecto.guardar = true;
             }
@@ -819,6 +827,77 @@ mod tests {
             st.ritmo,
         );
         assert!(auto.cps.ancho() > 0 && auto.aim_modos[0].ancho() == 0);
+    }
+
+    #[test]
+    fn puente_listo_habilita_aim_y_jump_pero_silent_no_activa_aim() {
+        struct Restablecer;
+        impl Drop for Restablecer {
+            fn drop(&mut self) {
+                crate::modules::actualizar_puente(false);
+            }
+        }
+        let _restablecer = Restablecer;
+        let (w, h) = (1280, 720);
+        let mut st = estado_con_menu(w, h);
+        st.pestana = Categoria::Combat;
+        abrir_modulo(&mut st, w, h, "aim_assist");
+        let aim = indice_por_id("aim_assist").unwrap();
+        let pagina = layout_modulos_pagina(
+            &layout_panel(w, h),
+            st.pestana,
+            0,
+            Some(aim),
+            &st.config,
+            false,
+        );
+        let switch = pagina.interruptor;
+        let (x, y) = ((switch.l + switch.r) / 2, (switch.t + switch.b) / 2);
+        assert!(!clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(!st.config.modulo_activo(aim));
+
+        assert!(crate::modules::actualizar_puente(true));
+        assert_eq!(
+            hit_test_menu(w, h, st.pestana, 0, Some(aim), &st.config, false, x, y),
+            Some(Hover::InterruptorModulo(aim))
+        );
+        assert!(clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(st.config.modulo_activo(aim));
+
+        let silent = pagina.aim_modos[1];
+        assert!(clic_abajo(&mut st, w, h, silent.l + 4, silent.t + 4).guardar);
+        assert_eq!(st.config.aim_modo, ModoAim::Silent);
+        assert!(!st.config.modulo_activo(aim));
+        assert!(!st.config.modulos[aim]);
+        assert!(!clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(!st.config.modulo_activo(aim));
+
+        let human = pagina.aim_modos[2];
+        assert!(clic_abajo(&mut st, w, h, human.l + 4, human.t + 4).guardar);
+        assert!(clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(st.config.modulo_activo(aim));
+        assert!(st.config.a_json().contains("\"mod_aim_assist\": true"));
+
+        assert!(volver_a_lista(&mut st));
+        st.pestana = Categoria::Move;
+        abrir_modulo(&mut st, w, h, "jump_reset");
+        let jump = indice_por_id("jump_reset").unwrap();
+        let pagina = layout_modulos_pagina(
+            &layout_panel(w, h),
+            st.pestana,
+            0,
+            Some(jump),
+            &st.config,
+            false,
+        );
+        let switch = pagina.interruptor;
+        let (x, y) = ((switch.l + switch.r) / 2, (switch.t + switch.b) / 2);
+        assert!(clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(st.config.modulo_activo(jump));
+        assert!(st.config.a_json().contains("\"mod_jump_reset\": true"));
+        assert!(crate::modules::actualizar_puente(false));
+        assert!(!st.config.modulo_activo(aim));
+        assert!(!st.config.modulo_activo(jump));
     }
 
     #[test]

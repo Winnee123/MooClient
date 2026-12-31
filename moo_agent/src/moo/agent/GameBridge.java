@@ -2,6 +2,7 @@ package moo.agent;
 
 import java.io.IOException;
 import java.lang.instrument.Instrumentation;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -37,6 +38,7 @@ public final class GameBridge {
     private final AtomicBoolean queued = new AtomicBoolean();
     private final double[] output = new double[2];
     private final Path statusPath;
+    private final long processId;
     private final long context;
     private volatile Bindings bindings;
     private volatile long mappedAtNanos;
@@ -55,6 +57,7 @@ public final class GameBridge {
         Path root = local == null || local.isEmpty()
                 ? Paths.get(System.getProperty("java.io.tmpdir")) : Paths.get(local);
         statusPath = root.resolve("MooClient").resolve("bridge.status");
+        processId = currentProcessId();
         scheduler = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
             @Override
             public Thread newThread(Runnable task) {
@@ -222,6 +225,18 @@ public final class GameBridge {
         return (Boolean) method.invoke(owner, arguments);
     }
 
+    private static long currentProcessId() {
+        String runtimeName = ManagementFactory.getRuntimeMXBean().getName();
+        int separator = runtimeName.indexOf('@');
+        if (separator <= 0) return 0;
+        try {
+            long value = Long.parseLong(runtimeName.substring(0, separator));
+            return value > 0 && value <= 0xffff_ffffL ? value : 0;
+        } catch (NumberFormatException invalid) {
+            return 0;
+        }
+    }
+
     private synchronized void fail(String stage, Throwable failure) {
         if (!active) return;
         active = false;
@@ -248,7 +263,7 @@ public final class GameBridge {
         try {
             Files.createDirectories(statusPath.getParent());
             Path part = statusPath.resolveSibling("bridge.status.tmp");
-            Files.write(part, ("state=" + state + "\nupdated_ms=" + now
+            Files.write(part, ("state=" + state + "\npid=" + processId + "\nupdated_ms=" + now
                     + "\nworld_ticks=" + worldTicks
                     + "\naim_applied=" + aimApplied
                     + "\njump_applied=" + jumpApplied + "\n")

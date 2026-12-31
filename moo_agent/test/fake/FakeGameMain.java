@@ -53,7 +53,8 @@ public final class FakeGameMain {
             }
             Thread.sleep(25);
         }
-        if (!firstStatus.contains("state=ready") || counter(firstStatus, "world_ticks") < 1
+        if (!firstStatus.contains("state=ready") || counter(firstStatus, "pid") < 1
+                || counter(firstStatus, "world_ticks") < 1
                 || counter(firstStatus, "aim_applied") < 1) {
             throw new AssertionError("Bridge did not report a real camera delta: "
                     + firstStatus.replace('\n', ','));

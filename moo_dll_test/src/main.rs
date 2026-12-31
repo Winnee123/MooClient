@@ -21,6 +21,7 @@ mod ids;
 mod login;
 mod lunar_agent;
 mod minecraft;
+mod profile_setup;
 #[cfg(test)]
 mod pruebas_vista;
 mod sesion;
@@ -271,13 +272,8 @@ impl Moo {
                     self.estado_cliente =
                         login::EstadoCliente::Cargando(carga_dll::Modulo::MooClient);
                     if !cfg!(test) {
-                        match lunar_agent::extract_local_bundle() {
-                            Ok(_) => {
-                                match moo_core::Control::iniciar(minecraft::es_ventana_del_juego) {
-                                    Ok(control) => self.hud = Some(control),
-                                    Err(e) => self.error_hud(e.to_string()),
-                                }
-                            }
+                        match self.iniciar_moo() {
+                            Ok(control) => self.hud = Some(control),
                             Err(error) => self.error_hud(error),
                         }
                     }
@@ -287,6 +283,7 @@ impl Moo {
                 self.hud = None;
                 self.moo_selected_ms = None;
                 self.estado_cliente = login::EstadoCliente::Cargando(modulo);
+                self.minecraft.actualizar(true);
                 self.prueba_dll.iniciar(modulo);
             }
             Accion::CerrarSesion if estado == Vista::Miembro => self.cancelar_o_salir(),
@@ -300,17 +297,41 @@ impl Moo {
         self.estado_cliente = login::EstadoCliente::Elegir;
         self.moo_selected_ms = None;
         self.notificacion = Some(login::Notificacion::nueva(
-            "MooClient HUD".to_owned(),
+            "MooClient".to_owned(),
             error,
             Duration::from_secs(10),
         ));
+    }
+
+    fn iniciar_moo(&mut self) -> Result<moo_core::Control, String> {
+        let jar = lunar_agent::extract_local_bundle()?;
+        let setup = profile_setup::ProfileSetup::open_default()?;
+        let profiles = setup.eligible_profiles()?;
+        let profile_id = match profiles.as_slice() {
+            [profile] => profile.id.clone(),
+            [] => {
+                return Err(
+                    "Crea en Lunar un perfil estándar 1.8.9 sin Forge para MooClient.".to_owned(),
+                )
+            }
+            _ => {
+                return Err(
+                    "Hay varios perfiles Lunar 1.8.9 sin Forge; selecciona uno para MooClient."
+                        .to_owned(),
+                )
+            }
+        };
+        setup.install(&profile_id, &jar)?;
+        let control = moo_core::Control::iniciar(minecraft::es_ventana_del_juego)
+            .map_err(|error| error.to_string())?;
+        self.minecraft.abrir_perfil_lunar(&profile_id)?;
+        Ok(control)
     }
 }
 
 impl eframe::App for Moo {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let estado = self.estado();
-        self.minecraft.actualizar(self.miembro);
         if let Some(hud) = &mut self.hud {
             ctx.request_repaint_after(Duration::from_millis(500));
             if let Some(resultado) = hud.resultado() {
@@ -325,7 +346,13 @@ impl eframe::App for Moo {
         if let Some(selected_ms) = self.moo_selected_ms {
             let ready = lunar_agent::bundle_available()
                 && lunar_agent::read_local_status()
-                    .is_some_and(|status| status.ready_since(selected_ms, lunar_agent::epoch_ms()));
+                    .is_some_and(|status| {
+                        status.ready_since(
+                            selected_ms,
+                            lunar_agent::epoch_ms(),
+                            &minecraft::pids_del_juego(),
+                        )
+                    });
             self.estado_cliente = if ready {
                 login::EstadoCliente::Cargado(carga_dll::Modulo::MooClient)
             } else {

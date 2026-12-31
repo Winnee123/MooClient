@@ -584,7 +584,7 @@ unsafe fn pintar_pagina_modulos(
         let Some(modulo) = MODULOS.get(fila.indice) else {
             continue;
         };
-        let disponible = modulo.disponible();
+        let disponible = cfg.modulo_disponible(fila.indice);
         let accion = modulo.id == "gui";
         let activo = !accion && cfg.modulo_activo(fila.indice);
         let encima = matches!(hover, Some(Hover::Modulo(indice) | Hover::InterruptorModulo(indice)) if indice == fila.indice);
@@ -653,7 +653,16 @@ unsafe fn pintar_pagina_modulos(
                 let (texto, color) = if accion {
                     ("open hud  ›", tema.acento)
                 } else {
-                    ("pending", rgb(161, 154, 171))
+                    (
+                        if modulo.id == "aim_assist" && cfg.aim_modo == ModoAim::Silent {
+                            "silent off"
+                        } else if matches!(modulo.id, "aim_assist" | "jump_reset") {
+                            "bridge off"
+                        } else {
+                            "pending"
+                        },
+                        rgb(161, 154, 171),
+                    )
                 };
                 let caja =
                     Caja::nueva(fila.caja.r - 92, fila.caja.t, fila.caja.r - 12, fila.caja.b);
@@ -887,7 +896,8 @@ unsafe fn pintar_detalle(
             if over { tema.acento } else { tema.texto },
             DT_CENTER,
         );
-        let limite = if m.disponible() {
+        let disponible = cfg.modulo_disponible(i);
+        let limite = if disponible {
             mp.interruptor.l
         } else if matches!(m.id, "aim_assist" | "jump_reset") {
             r.r - 62
@@ -907,7 +917,7 @@ unsafe fn pintar_detalle(
             tema.texto,
             DT_LEFT | DT_END_ELLIPSIS,
         );
-        if m.disponible() {
+        if disponible {
             switch_ajuste(
                 hdc,
                 mp.interruptor,
@@ -918,7 +928,11 @@ unsafe fn pintar_detalle(
         } else if matches!(m.id, "aim_assist" | "jump_reset") {
             escribir(
                 hdc,
-                "pending",
+                if m.id == "aim_assist" && cfg.aim_modo == ModoAim::Silent {
+                    "silent off"
+                } else {
+                    "bridge off"
+                },
                 Caja::nueva(limite, r.t, r.r, back.b),
                 f.mini,
                 tema.texto_dim,
@@ -957,7 +971,7 @@ unsafe fn pintar_detalle(
             ),
             "jump_reset" => {}
             _ => {
-                let texto = if m.disponible() {
+                let texto = if disponible {
                     m.descripcion
                 } else {
                     "game integration pending"

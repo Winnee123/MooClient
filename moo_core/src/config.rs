@@ -405,6 +405,11 @@ impl Config {
                 }
             }
         }
+        if cfg.aim_modo == ModoAim::Silent {
+            if let Some(i) = crate::modules::indice_por_id("aim_assist") {
+                cfg.modulos[i] = false;
+            }
+        }
         if leer_bool(texto, "arraylist").is_none() {
             cfg.arraylist = leer_bool(texto, "mod_mod_overlay").unwrap_or(cfg.arraylist);
         }
@@ -549,7 +554,13 @@ impl Config {
         if modulo.id == "mod_overlay" {
             return self.arraylist;
         }
-        modulo.disponible() && self.modulos.get(indice).copied().unwrap_or(false)
+        self.modulo_disponible(indice) && self.modulos.get(indice).copied().unwrap_or(false)
+    }
+
+    pub fn modulo_disponible(&self, indice: usize) -> bool {
+        MODULOS.get(indice).is_some_and(|modulo| {
+            modulo.disponible() && (modulo.id != "aim_assist" || self.aim_modo != ModoAim::Silent)
+        })
     }
 
     pub fn activo(&self, id: &str) -> bool {
@@ -564,7 +575,7 @@ impl Config {
             self.alternar_hud(1);
             return self.arraylist;
         }
-        if !modulo.disponible() || modulo.id == "gui" {
+        if !self.modulo_disponible(indice) || modulo.id == "gui" {
             return false;
         }
         if let Some(activo) = self.modulos.get_mut(indice) {
@@ -718,6 +729,14 @@ mod tests {
         assert!(!cfg.alternar_modulo(indice));
         assert!(!cfg.modulo_activo(indice));
         assert_eq!(Config::parsear(&cfg.a_json()), cfg);
+    }
+
+    #[test]
+    fn config_silent_no_conserva_aim_activado() {
+        let cfg = Config::parsear(r#"{"aim_modo":"silent","mod_aim_assist":true}"#);
+        let indice = crate::modules::indice_por_id("aim_assist").unwrap();
+        assert!(!cfg.modulos[indice]);
+        assert!(cfg.a_json().contains("\"mod_aim_assist\": false"));
     }
 
     #[test]

@@ -46,6 +46,7 @@ impl BridgeState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BridgeStatus {
     pub state: BridgeState,
+    pub pid: u32,
     pub updated_ms: u64,
     pub world_ticks: u64,
     pub aim_applied: u64,
@@ -55,6 +56,7 @@ pub struct BridgeStatus {
 impl BridgeStatus {
     pub fn parse(text: &str) -> Option<Self> {
         let mut state = None;
+        let mut pid = None;
         let mut updated_ms = None;
         let mut world_ticks = None;
         let mut aim_applied = None;
@@ -63,6 +65,7 @@ impl BridgeStatus {
             let (key, value) = line.split_once('=')?;
             match key {
                 "state" if state.is_none() => state = BridgeState::parse(value),
+                "pid" if pid.is_none() => pid = value.parse().ok(),
                 "updated_ms" if updated_ms.is_none() => updated_ms = value.parse().ok(),
                 "world_ticks" if world_ticks.is_none() => world_ticks = value.parse().ok(),
                 "aim_applied" if aim_applied.is_none() => aim_applied = value.parse().ok(),
@@ -72,6 +75,7 @@ impl BridgeStatus {
         }
         Some(Self {
             state: state?,
+            pid: pid?,
             updated_ms: updated_ms?,
             world_ticks: world_ticks?,
             aim_applied: aim_applied?,
@@ -79,8 +83,10 @@ impl BridgeStatus {
         })
     }
 
-    pub fn ready_since(self, selected_ms: u64, now_ms: u64) -> bool {
+    pub fn ready_since(self, selected_ms: u64, now_ms: u64, game_pids: &[u32]) -> bool {
         self.state == BridgeState::Ready
+            && self.pid != 0
+            && game_pids.contains(&self.pid)
             && self.world_ticks > 0
             && self.updated_ms >= selected_ms
             && self.updated_ms <= now_ms.saturating_add(2_000)
@@ -170,12 +176,13 @@ mod tests {
 
     #[test]
     fn parses_ready_heartbeat_and_rejects_stale_or_incomplete() {
-        let text = "state=ready\nupdated_ms=1000\nworld_ticks=4\naim_applied=2\njump_applied=1\n";
+        let text = "state=ready\npid=42\nupdated_ms=1000\nworld_ticks=4\naim_applied=2\njump_applied=1\n";
         let status = BridgeStatus::parse(text).unwrap();
         assert_eq!(status.aim_applied, 2);
-        assert!(status.ready_since(900, 1005));
-        assert!(!status.ready_since(1001, 1005));
-        assert!(!status.ready_since(900, 11_001));
+        assert!(status.ready_since(900, 1005, &[42]));
+        assert!(!status.ready_since(900, 1005, &[7]));
+        assert!(!status.ready_since(1001, 1005, &[42]));
+        assert!(!status.ready_since(900, 11_001, &[42]));
         assert!(BridgeStatus::parse("state=ready\nupdated_ms=1000").is_none());
         assert!(BridgeStatus::parse(&format!("{text}state=ready\n")).is_none());
     }

@@ -1,7 +1,22 @@
-//! Catálogo de referencia. La disponibilidad real se declara en Motor.
+//! Catálogo de referencia. Aim Assist y Jump Reset requieren un puente activo.
 //!
 //! Los nombres, descripciones y categorías se extrajeron de `libslinky.dll`
 //! y se mantienen los identificadores de las configuraciones anteriores.
+
+use std::cell::Cell;
+
+thread_local! {
+    static PUENTE_LISTO: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sólo el hilo del HUD conoce el PID de la ventana que está mostrando.
+pub(crate) fn actualizar_puente(listo: bool) -> bool {
+    PUENTE_LISTO.with(|estado| {
+        let cambio = estado.get() != listo;
+        estado.set(listo);
+        cambio
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Categoria {
@@ -91,8 +106,7 @@ impl Modulo {
             | "name_tags" | "no_hurt_cam" | "player_esp" | "pointers" | "trajectories" => {
                 Motor::Local
             }
-            // Estos módulos necesitan datos y cambios en el ciclo de Minecraft.
-            // El HUD local aún no dispone de un adaptador para ellos.
+            // Estos módulos requieren datos y cambios en el ciclo de Minecraft.
             "aim_assist" | "jump_reset" | "no_hit_delay" | "no_jump_delay" => Motor::Pendiente,
             // Pendiente: no hay implementación conectada al juego.
             _ => Motor::Pendiente,
@@ -100,7 +114,11 @@ impl Modulo {
     }
 
     pub fn disponible(&self) -> bool {
-        self.motor() == Motor::Local
+        if matches!(self.id, "aim_assist" | "jump_reset") {
+            PUENTE_LISTO.with(Cell::get)
+        } else {
+            self.motor() == Motor::Local
+        }
     }
 }
 

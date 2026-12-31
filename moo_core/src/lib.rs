@@ -1,6 +1,7 @@
 //! Editor y controles locales del HUD de MooClient.
 pub mod aim_assist;
 mod auto_clicker;
+mod bridge;
 pub mod config;
 mod cow;
 mod diagnostico_auto_clicker;
@@ -256,6 +257,7 @@ impl App {
         self.auto_clicker.suspender();
     }
     fn ocultar(&mut self) {
+        modules::actualizar_puente(false);
         if soltar(&mut self.st) {
             self.guardar();
         }
@@ -336,7 +338,7 @@ impl App {
     }
     fn tick(&mut self, pid: u32) -> bool {
         let ahora = Instant::now();
-        let mut pintar = false;
+        let mut pintar = modules::actualizar_puente(bridge::ready_for_pid(pid));
         if self.aviso.as_ref().is_some_and(|a| ahora >= a.1) {
             self.aviso = None;
             pintar = true;

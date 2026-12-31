@@ -43,6 +43,8 @@ try {
 
     $runtimeManifest = Join-Path $root 'moo_runtime\Cargo.toml'
     $runtimeTarget = Join-Path $root 'moo_runtime\target-msvc'
+    & $cargo test --locked --manifest-path (Join-Path $root 'moo_core\Cargo.toml') --target $target --target-dir $runtimeTarget
+    if ($LASTEXITCODE -ne 0) { throw 'Fallaron las pruebas de MooCore.' }
     & $cargo test --locked --manifest-path $runtimeManifest --target $target --target-dir $runtimeTarget
     if ($LASTEXITCODE -ne 0) { throw 'Fallaron las pruebas del runtime.' }
     & $cargo build --locked --manifest-path $runtimeManifest --release --target $target --target-dir $runtimeTarget
