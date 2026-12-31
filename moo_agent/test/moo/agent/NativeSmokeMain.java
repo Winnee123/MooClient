@@ -1,0 +1,49 @@
+package moo.agent;
+
+import moo.MooNative;
+
+/** Checks the JNI signatures against the bundled DLL in a plain JVM. */
+public final class NativeSmokeMain {
+    private NativeSmokeMain() {
+    }
+
+    public static void main(String[] args) {
+        long context = MooNative.create();
+        if (context <= 0) {
+            throw new AssertionError("Native context creation failed");
+        }
+        try {
+            int configured = MooNative.configure(context, 0, 90, 60, 30, 30, 0, 0);
+            if (configured != 0) {
+                throw new AssertionError("Native configuration failed: " + configured);
+            }
+            double[] output = new double[2];
+            int aim = MooNative.aimTick(context, 1L, 0,
+                    new double[] {0, 0, 0, 1.62, 0, 0},
+                    new long[0], new double[0], new byte[0], output);
+            if (aim != 0) {
+                throw new AssertionError("Empty aim tick failed: " + aim);
+            }
+            int activeAim = MooNative.aimTick(context, 2L, 1 | 2 | 8,
+                    new double[] {0, 0, 0, 1.62, 0, 0},
+                    new long[] {42}, new double[] {1, 0, 3, 1.8},
+                    new byte[] {3}, output);
+            if (activeAim != 1 || !Double.isFinite(output[0])
+                    || !Double.isFinite(output[1])
+                    || Math.abs(output[0]) < 0.0001) {
+                throw new AssertionError("Enabled aim tick did not return a camera delta");
+            }
+
+            int jumpFlags = 1 | 2 | 4 | 8;
+            int beforeDamage = MooNative.jumpTick(context, 10L, jumpFlags, 0, 0, 180);
+            int onDamage = MooNative.jumpTick(context, 20L, jumpFlags, 10, 0, 180);
+            int afterDamage = MooNative.jumpTick(context, 30L, jumpFlags, 9, 0, 180);
+            if (beforeDamage != 0 || onDamage != 1 || afterDamage != 0) {
+                throw new AssertionError("Jump Reset did not fire exactly once on damage");
+            }
+        } finally {
+            MooNative.destroy(context);
+        }
+        System.out.println("JNI signatures passed");
+    }
+}

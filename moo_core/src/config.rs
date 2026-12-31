@@ -14,6 +14,7 @@ pub const AIM_VELOCIDAD_MIN: u32 = 1; // decimas de grado por tick
 pub const AIM_VELOCIDAD_MAX: u32 = 100;
 pub const AIM_REACCION_MAX: u32 = 300; // milisegundos
 pub const AIM_VARIACION_MAX: u32 = 50; // porcentaje
+pub const JUMP_RESET_ESPERA_MAX: u32 = 2000; // milisegundos
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ActivacionAutoClicker {
@@ -225,6 +226,8 @@ pub struct Config {
     pub aim_normal: AjustesAim,
     pub aim_silent: AjustesAim,
     pub aim_human: AjustesAim,
+    pub jump_reset_delay_ms: u32,
+    pub jump_reset_max_wait_ms: u32,
 }
 
 impl Default for Config {
@@ -253,6 +256,8 @@ impl Default for Config {
             aim_normal: AjustesAim::NORMAL,
             aim_silent: AjustesAim::SILENT,
             aim_human: AjustesAim::HUMAN,
+            jump_reset_delay_ms: 0,
+            jump_reset_max_wait_ms: 180,
         }
     }
 }
@@ -385,6 +390,13 @@ impl Config {
             }
             ajustes.limitar();
         }
+        if let Some(v) = leer_entero(texto, "jump_reset_delay_ms") {
+            cfg.jump_reset_delay_ms = v.clamp(0, JUMP_RESET_ESPERA_MAX as i32) as u32;
+        }
+        if let Some(v) = leer_entero(texto, "jump_reset_max_wait_ms") {
+            cfg.jump_reset_max_wait_ms = v.clamp(0, JUMP_RESET_ESPERA_MAX as i32) as u32;
+        }
+        cfg.jump_reset_delay_ms = cfg.jump_reset_delay_ms.min(cfg.jump_reset_max_wait_ms);
         for (i, modulo) in MODULOS.iter().enumerate() {
             let clave = format!("mod_{}", modulo.id);
             if let Some(v) = leer_bool(texto, &clave) {
@@ -480,6 +492,10 @@ impl Config {
                 salida.push_str(&format!("  \"{prefijo}_{sufijo}\": {valor},\n"));
             }
         }
+        let espera = self.jump_reset_max_wait_ms.min(JUMP_RESET_ESPERA_MAX);
+        let retraso = self.jump_reset_delay_ms.min(espera);
+        salida.push_str(&format!("  \"jump_reset_delay_ms\": {retraso},\n"));
+        salida.push_str(&format!("  \"jump_reset_max_wait_ms\": {espera},\n"));
         for (i, modulo) in MODULOS.iter().enumerate() {
             let activo = if modulo.id == "mod_overlay" {
                 self.arraylist
@@ -598,7 +614,7 @@ mod tests {
         let cfg = Config::default();
         assert!(cfg.watermark && cfg.arraylist && cfg.keystrokes);
         assert_eq!(cfg.acento, ACENTO_POR_DEFECTO);
-        assert_eq!(cfg.modulos.len(), 67);
+        assert_eq!(cfg.modulos.len(), MODULOS.len());
         assert!(cfg.modulos.iter().all(|activo| !*activo));
         assert_eq!(Config::parsear("{}"), cfg);
         assert_eq!(Config::parsear("texto inválido"), cfg);
@@ -616,7 +632,7 @@ mod tests {
             pos_keystrokes: Posicion { x: 30, y: 500 },
             pos_debug: Posicion { x: 20, y: 120 },
             pos_notifications: Posicion::AUTO,
-            modulos: vec![false; 67],
+            modulos: vec![false; MODULOS.len()],
             auto_clicker_activacion: ActivacionAutoClicker::Toggle,
             auto_clicker_cps_modo: CpsAutoClicker::Range,
             auto_clicker_patron: PatronClic::Jitter,
@@ -640,6 +656,8 @@ mod tests {
                 variacion_pct: 26,
                 ..AjustesAim::HUMAN
             },
+            jump_reset_delay_ms: 40,
+            jump_reset_max_wait_ms: 250,
         };
         cfg.alternar_modulo(2);
         cfg.alternar_modulo(30);
@@ -664,6 +682,8 @@ mod tests {
         assert!(json.contains("\"aim_silent_fov\": 17"));
         assert!(json.contains("\"aim_human_reaccion\": 145"));
         assert!(json.contains("\"aim_human_variacion\": 26"));
+        assert!(json.contains("\"jump_reset_delay_ms\": 40"));
+        assert!(json.contains("\"jump_reset_max_wait_ms\": 250"));
         assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
         // Un JSON viejo sin los campos nuevos mantiene los valores por defecto.
         let viejo = "{\"watermark\": true, \"arraylist\": false, \"keystrokes\": false}";
@@ -681,6 +701,23 @@ mod tests {
         assert_eq!(parcial.aim_normal, AjustesAim::NORMAL);
         assert_eq!(parcial.aim_silent, AjustesAim::SILENT);
         assert_eq!(parcial.aim_human, AjustesAim::HUMAN);
+        assert_eq!(parcial.jump_reset_delay_ms, 0);
+        assert_eq!(parcial.jump_reset_max_wait_ms, 180);
+    }
+
+    #[test]
+    fn jump_reset_limita_valores_y_permanece_pendiente() {
+        let cfg = Config::parsear(
+            r#"{"jump_reset_delay_ms":2100,"jump_reset_max_wait_ms":90,"mod_jump_reset":true}"#,
+        );
+        assert_eq!(cfg.jump_reset_delay_ms, 90);
+        assert_eq!(cfg.jump_reset_max_wait_ms, 90);
+        let indice = crate::modules::indice_por_id("jump_reset").unwrap();
+        assert!(!cfg.modulo_activo(indice));
+        let mut cfg = cfg;
+        assert!(!cfg.alternar_modulo(indice));
+        assert!(!cfg.modulo_activo(indice));
+        assert_eq!(Config::parsear(&cfg.a_json()), cfg);
     }
 
     #[test]

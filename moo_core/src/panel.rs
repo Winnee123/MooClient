@@ -4,6 +4,7 @@ use crate::{
     config::{
         Config, ModoAim, AIM_ALCANCE_MAX, AIM_ALCANCE_MIN, AIM_FOV_MAX, AIM_FOV_MIN,
         AIM_REACCION_MAX, AIM_VARIACION_MAX, AIM_VELOCIDAD_MAX, AIM_VELOCIDAD_MIN,
+        JUMP_RESET_ESPERA_MAX,
     },
     grafico::{caja_interruptor, Caja},
     modules::{indices_de, Categoria, MODULOS},
@@ -18,6 +19,9 @@ pub const RANGOS_AIM: [(u32, u32); 6] = [
     (0, AIM_REACCION_MAX),
     (0, AIM_VARIACION_MAX),
 ];
+
+pub const RANGOS_JUMP_RESET: [(u32, u32); 2] =
+    [(0, JUMP_RESET_ESPERA_MAX), (0, JUMP_RESET_ESPERA_MAX)];
 
 pub fn ajuste_aim_visible(modo: ModoAim, indice: usize) -> bool {
     match modo {
@@ -55,6 +59,7 @@ pub enum Hover {
     AutoClickerAgotamiento,
     AimModo(usize),
     AimSlider(usize),
+    JumpResetSlider(usize),
     Perfil,
     Importar,
 }
@@ -188,6 +193,7 @@ pub struct ModulosPagina {
     pub aim_modos: [Caja; 3],
     /// Solo la pista es interactiva, igual que en los ajustes de CPS.
     pub aim_sliders: [Caja; 6],
+    pub jump_reset_sliders: [Caja; 2],
     pub cps: Caja,
     pub cps_max: Caja,
     pub activacion_hold: Caja,
@@ -283,7 +289,18 @@ fn layout_detalle(c: Caja, id: &str, cfg: &Config, ritmo: bool, scroll: usize) -
         Caja::nueva(c.l, r.b + 7, c.r, c.b)
     };
     mp.detalles = d;
-    let tabs = Caja::nueva(d.l, d.t, d.r, d.t + if dos { 36 } else { 30 });
+    let tabs = Caja::nueva(
+        d.l,
+        d.t,
+        d.r,
+        d.t + if id == "jump_reset" {
+            0
+        } else if dos {
+            36
+        } else {
+            30
+        },
+    );
     let rango = cfg.auto_clicker_cps_modo == crate::config::CpsAutoClicker::Range;
     let cantidad = match id {
         "auto_clicker" => {
@@ -304,6 +321,7 @@ fn layout_detalle(c: Caja, id: &str, cfg: &Config, ritmo: bool, scroll: usize) -
                 .filter(|(i, _)| ajuste_aim_visible(cfg.aim_modo, *i))
                 .count() as i32
         }
+        "jump_reset" => 2,
         _ => {
             mp.area_lista = d;
             return mp;
@@ -336,6 +354,8 @@ fn layout_detalle(c: Caja, id: &str, cfg: &Config, ritmo: bool, scroll: usize) -
         for i in 0..cantidad {
             mp.aim_sliders[i as usize] = pista(i);
         }
+    } else if id == "jump_reset" {
+        mp.jump_reset_sliders = [pista(0), pista(1)];
     } else if ritmo {
         [mp.patron_regular, mp.patron_jitter] = dos_opciones(0);
         mp.randomize = opcion(1, 42);
@@ -476,6 +496,11 @@ pub fn hit_test_menu(
         for (i, pista) in mp.aim_sliders.iter().enumerate() {
             if pista.contiene(x, y) {
                 return Some(Hover::AimSlider(i));
+            }
+        }
+        for (i, pista) in mp.jump_reset_sliders.iter().enumerate() {
+            if pista.contiene(x, y) {
+                return Some(Hover::JumpResetSlider(i));
             }
         }
         for fila in &mp.filas {
@@ -829,6 +854,31 @@ mod tests {
                     "{w}×{h} {id} {modo:?} {ritmo}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn jump_reset_pendiente_muestra_controles_sin_interruptor() {
+        let indice = indice_por_id("jump_reset").unwrap();
+        let cfg = Config::default();
+        for (w, h) in [(320, 320), (640, 430), (1280, 720)] {
+            let lp = layout_panel(w, h);
+            let mp = layout_modulos_pagina(&lp, Categoria::Move, 0, Some(indice), &cfg, false);
+            for (i, pista) in mp.jump_reset_sliders.iter().enumerate() {
+                assert!(pista.ancho() > 0 && pista.alto() >= 22);
+                let (x, y) = ((pista.l + pista.r) / 2, (pista.t + pista.b) / 2);
+                assert!(mp.area_lista.contiene(x, y));
+                assert_eq!(
+                    hit_test_menu(w, h, Categoria::Move, 0, Some(indice), &cfg, false, x, y),
+                    Some(Hover::JumpResetSlider(i))
+                );
+            }
+            let x = (mp.interruptor.l + mp.interruptor.r) / 2;
+            let y = (mp.interruptor.t + mp.interruptor.b) / 2;
+            assert!(!matches!(
+                hit_test_menu(w, h, Categoria::Move, 0, Some(indice), &cfg, false, x, y),
+                Some(Hover::InterruptorModulo(_))
+            ));
         }
     }
 

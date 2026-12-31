@@ -13,7 +13,7 @@ use crate::{
     modules::{Categoria, MODULOS},
     panel::{
         layout_hud_pagina, layout_modulos_pagina, layout_panel, Hover, HudPagina, ModulosPagina,
-        NOMBRES_HUD, RANGOS_AIM,
+        NOMBRES_HUD, RANGOS_AIM, RANGOS_JUMP_RESET,
     },
 };
 use std::{cell::RefCell, ptr::null_mut};
@@ -889,7 +889,7 @@ unsafe fn pintar_detalle(
         );
         let limite = if m.disponible() {
             mp.interruptor.l
-        } else if m.id == "aim_assist" {
+        } else if matches!(m.id, "aim_assist" | "jump_reset") {
             r.r - 62
         } else {
             r.r
@@ -915,7 +915,7 @@ unsafe fn pintar_detalle(
                 hover == Some(Hover::InterruptorModulo(i)),
                 tema,
             );
-        } else if m.id == "aim_assist" {
+        } else if matches!(m.id, "aim_assist" | "jump_reset") {
             escribir(
                 hdc,
                 "pending",
@@ -955,6 +955,7 @@ unsafe fn pintar_detalle(
                 true,
                 tema,
             ),
+            "jump_reset" => {}
             _ => {
                 let texto = if m.disponible() {
                     m.descripcion
@@ -984,6 +985,21 @@ unsafe fn pintar_detalle(
         IntersectClipRect(hdc, a.l, a.t, a.r, a.b);
         if m.id == "auto_clicker" {
             pintar_ajustes_clic(hdc, mp, st, tema, f);
+        } else if m.id == "jump_reset" {
+            let valores = [cfg.jump_reset_delay_ms, cfg.jump_reset_max_wait_ms];
+            let labels = ["delay after hit", "maximum wait for ground"];
+            for (n, &pista) in mp.jump_reset_sliders.iter().enumerate() {
+                let valor = valores[n];
+                ajuste_numerico(
+                    hdc,
+                    pista,
+                    labels[n],
+                    &format!("{valor} ms"),
+                    fraccion(valor, RANGOS_JUMP_RESET[n]),
+                    hover == Some(Hover::JumpResetSlider(n)),
+                    tema,
+                );
+            }
         } else {
             let v = cfg.ajustes_aim(cfg.aim_modo);
             let valores = [

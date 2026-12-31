@@ -526,6 +526,13 @@ pub fn show(
                             );
                             let (etiqueta_estado, color_estado, fuente_estado) =
                                 match estado_cliente {
+                                    EstadoCliente::Cargando(
+                                        crate::carga_dll::Modulo::MooClient,
+                                    ) if modulo == crate::carga_dll::Modulo::MooClient => (
+                                        t("Esperando puente…", "Waiting for bridge…"),
+                                        gray(204),
+                                        FontId::proportional(if compacto { 11.5 } else { 12. }),
+                                    ),
                                     EstadoCliente::Cargando(m) if m == modulo => (
                                         t("Inyectando…", "Injecting…"),
                                         gray(204),

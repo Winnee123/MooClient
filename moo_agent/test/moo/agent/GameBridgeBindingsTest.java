@@ -1,0 +1,65 @@
+package moo.agent;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Stream;
+
+/** Checks 1.8.9 descriptors without starting a client or touching runtime values. */
+public final class GameBridgeBindingsTest {
+    private GameBridgeBindingsTest() {}
+
+    public static void main(String[] args) throws Exception {
+        if (args.length < 2) throw new IllegalArgumentException("game jar and libraries path required");
+        List<URL> jars = new ArrayList<URL>();
+        jars.add(Paths.get(args[0]).toUri().toURL());
+        for (int i = 1; i < args.length; i++) {
+            Path root = Paths.get(args[i]);
+            if (!Files.isDirectory(root)) continue;
+            try (Stream<Path> files = Files.walk(root)) {
+                files.filter(path -> path.toString().endsWith(".jar"))
+                        .forEach(path -> {
+                            try { jars.add(path.toUri().toURL()); }
+                            catch (Exception error) { throw new IllegalArgumentException(error); }
+                        });
+            }
+        }
+        try (URLClassLoader loader = new URLClassLoader(jars.toArray(new URL[0]),
+                GameBridgeBindingsTest.class.getClassLoader())) {
+            Class<?> minecraft = Class.forName("ave", false, loader);
+            Class<?> bindingsType = Class.forName("moo.agent.GameBridge$Bindings");
+            Method resolve = bindingsType.getDeclaredMethod("resolve", Class.class);
+            resolve.setAccessible(true);
+            Object bindings;
+            try {
+                bindings = resolve.invoke(null, minecraft);
+            } catch (InvocationTargetException failure) {
+                throw new AssertionError("Vanilla 1.8.9 bindings did not resolve", failure.getCause());
+            }
+            Field height = member(bindingsType, bindings, "height");
+            Field hitType = member(bindingsType, bindings, "hitType");
+            Field world = member(bindingsType, bindings, "world");
+            Field player = member(bindingsType, bindings, "player");
+            if (!"K".equals(height.getName()) || height.getType() != float.class
+                    || !"a".equals(hitType.getName()) || !hitType.getType().isEnum()
+                    || !"f".equals(world.getName()) || !"h".equals(player.getName())) {
+                throw new AssertionError("Vanilla 1.8.9 layout changed");
+            }
+        }
+        System.out.println("Vanilla 1.8.9 reflection bindings passed");
+    }
+
+    private static Field member(Class<?> bindingsType, Object bindings, String name)
+            throws ReflectiveOperationException {
+        Field member = bindingsType.getDeclaredField(name);
+        member.setAccessible(true);
+        return (Field) member.get(bindings);
+    }
+}

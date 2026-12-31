@@ -19,6 +19,7 @@ use acceso::Fase;
 use idioma::{Aviso, Idioma};
 mod ids;
 mod login;
+mod lunar_agent;
 mod minecraft;
 #[cfg(test)]
 mod pruebas_vista;
@@ -54,6 +55,7 @@ struct Moo {
     movimiento: bool,
     prueba_dll: carga_dll::Prueba,
     hud: Option<moo_core::Control>,
+    moo_selected_ms: Option<u64>,
     minecraft: minecraft::Apertura,
     notificacion: Option<login::Notificacion>,
     estado_cliente: login::EstadoCliente,
@@ -206,6 +208,7 @@ impl Moo {
         }
         self.prueba_dll.detener();
         self.hud = None;
+        self.moo_selected_ms = None;
         self.miembro = false;
         self.cuenta = None;
         self.intento = None;
@@ -255,24 +258,34 @@ impl Moo {
             {
                 self.prueba_dll.detener();
                 self.notificacion = None;
-                if self.estado_cliente
-                    == login::EstadoCliente::Cargado(carga_dll::Modulo::MooClient)
-                {
+                if matches!(
+                    self.estado_cliente,
+                    login::EstadoCliente::Cargando(carga_dll::Modulo::MooClient)
+                        | login::EstadoCliente::Cargado(carga_dll::Modulo::MooClient)
+                ) {
                     self.hud = None;
+                    self.moo_selected_ms = None;
                     self.estado_cliente = login::EstadoCliente::Elegir;
                 } else {
+                    self.moo_selected_ms = Some(lunar_agent::epoch_ms());
                     self.estado_cliente =
-                        login::EstadoCliente::Cargado(carga_dll::Modulo::MooClient);
+                        login::EstadoCliente::Cargando(carga_dll::Modulo::MooClient);
                     if !cfg!(test) {
-                        match moo_core::Control::iniciar(minecraft::es_ventana_del_juego) {
-                            Ok(control) => self.hud = Some(control),
-                            Err(e) => self.error_hud(e.to_string()),
+                        match lunar_agent::extract_local_bundle() {
+                            Ok(_) => {
+                                match moo_core::Control::iniciar(minecraft::es_ventana_del_juego) {
+                                    Ok(control) => self.hud = Some(control),
+                                    Err(e) => self.error_hud(e.to_string()),
+                                }
+                            }
+                            Err(error) => self.error_hud(error),
                         }
                     }
                 }
             }
             Accion::ElegirModulo(modulo) if estado == Vista::Miembro && self.miembro => {
                 self.hud = None;
+                self.moo_selected_ms = None;
                 self.estado_cliente = login::EstadoCliente::Cargando(modulo);
                 self.prueba_dll.iniciar(modulo);
             }
@@ -285,6 +298,7 @@ impl Moo {
 
     fn error_hud(&mut self, error: String) {
         self.estado_cliente = login::EstadoCliente::Elegir;
+        self.moo_selected_ms = None;
         self.notificacion = Some(login::Notificacion::nueva(
             "MooClient HUD".to_owned(),
             error,
@@ -301,11 +315,23 @@ impl eframe::App for Moo {
             ctx.request_repaint_after(Duration::from_millis(500));
             if let Some(resultado) = hud.resultado() {
                 self.hud = None;
+                self.moo_selected_ms = None;
                 self.estado_cliente = login::EstadoCliente::Elegir;
                 if let Err(e) = resultado {
                     self.error_hud(e);
                 }
             }
+        }
+        if let Some(selected_ms) = self.moo_selected_ms {
+            let ready = lunar_agent::bundle_available()
+                && lunar_agent::read_local_status()
+                    .is_some_and(|status| status.ready_since(selected_ms, lunar_agent::epoch_ms()));
+            self.estado_cliente = if ready {
+                login::EstadoCliente::Cargado(carga_dll::Modulo::MooClient)
+            } else {
+                login::EstadoCliente::Cargando(carga_dll::Modulo::MooClient)
+            };
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
         if self.miembro {
             if let Some((modulo, resultado)) = self.prueba_dll.tomar_resultado() {
@@ -625,7 +651,7 @@ mod tests {
         assert!(!m.prueba_dll.activa());
         assert_eq!(
             m.estado_cliente,
-            login::EstadoCliente::Cargado(carga_dll::Modulo::MooClient)
+            login::EstadoCliente::Cargando(carga_dll::Modulo::MooClient)
         );
         m.actuar(
             &ctx,

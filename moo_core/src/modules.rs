@@ -93,7 +93,7 @@ impl Modulo {
             }
             // Estos módulos necesitan datos y cambios en el ciclo de Minecraft.
             // El HUD local aún no dispone de un adaptador para ellos.
-            "aim_assist" | "no_hit_delay" | "no_jump_delay" => Motor::Pendiente,
+            "aim_assist" | "jump_reset" | "no_hit_delay" | "no_jump_delay" => Motor::Pendiente,
             // Pendiente: no hay implementación conectada al juego.
             _ => Motor::Pendiente,
         }
@@ -104,8 +104,8 @@ impl Modulo {
     }
 }
 
-/// Los 67 módulos de Slinky detectados por sus símbolos `get_*_module()`.
-pub static MODULOS: [Modulo; 67] = [
+/// Los 67 identificadores originales más Jump Reset, propio de MooClient.
+pub static MODULOS: [Modulo; 68] = [
     // Combat (17)
     Modulo {
         id: "aim_assist",
@@ -513,6 +513,12 @@ pub static MODULOS: [Modulo; 67] = [
         descripcion: "modifies the speed the game runs at.",
         categoria: Categoria::Utility,
     },
+    Modulo {
+        id: "jump_reset",
+        nombre: "jump reset",
+        descripcion: "jumps once after a hit when the game adapter is connected.",
+        categoria: Categoria::Move,
+    },
 ];
 
 /// Muestra primero Aim Assist para permitir editar sus ajustes aunque la
@@ -547,11 +553,11 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn el_registro_conserva_los_67_modulos_de_slinky() {
-        assert_eq!(MODULOS.len(), 67);
+    fn el_registro_conserva_los_67_modulos_y_anade_jump_reset() {
+        assert_eq!(MODULOS.len(), 68);
         assert_eq!(indices_de(Categoria::Combat).len(), 17);
         assert_eq!(indices_de(Categoria::Visual).len(), 15);
-        assert_eq!(indices_de(Categoria::Move).len(), 10);
+        assert_eq!(indices_de(Categoria::Move).len(), 11);
         assert_eq!(indices_de(Categoria::Block).len(), 7);
         assert_eq!(indices_de(Categoria::Utility).len(), 9);
         assert_eq!(indices_de(Categoria::Player).len(), 9);
@@ -568,6 +574,7 @@ mod tests {
             assert_ne!(m.categoria, Categoria::Hud);
         }
         assert_eq!(indice_por_id("aim_assist"), Some(0));
+        assert!(indice_por_id("jump_reset").is_some());
         assert_eq!(
             indice_por_id("auto_clicker").map(|i| MODULOS[i].nombre),
             Some("auto clicker")

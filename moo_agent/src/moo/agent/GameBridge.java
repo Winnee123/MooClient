@@ -1,0 +1,426 @@
+package moo.agent;
+
+import java.io.IOException;
+import java.lang.instrument.Instrumentation;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import moo.MooNative;
+
+/**
+ * Minecraft 1.8.9 adapter loaded at JVM startup. All game objects are read and
+ * changed on the game's task thread; the scheduler only queues that task.
+ */
+public final class GameBridge {
+    private static final AtomicBoolean STARTED = new AtomicBoolean();
+    private static final long START_NANOS = System.nanoTime();
+    private static final double[] EMPTY_PLAYER = new double[6];
+    private static final long[] EMPTY_IDS = new long[0];
+    private static final double[] EMPTY_TARGETS = new double[0];
+    private static final byte[] EMPTY_FLAGS = new byte[0];
+
+    private final Instrumentation instrumentation;
+    private final ScheduledExecutorService scheduler;
+    private final AgentSettings.Watcher settings = AgentSettings.Watcher.local();
+    private final AtomicBoolean queued = new AtomicBoolean();
+    private final double[] output = new double[2];
+    private final Path statusPath;
+    private final long context;
+    private volatile Bindings bindings;
+    private volatile long mappedAtNanos;
+    private volatile boolean active = true;
+    private AgentSettings configuredAim;
+    private String publishedState;
+    private long lastPublishMs;
+    private long worldTicks;
+    private long aimApplied;
+    private long jumpApplied;
+
+    private GameBridge(Instrumentation instrumentation, long context) {
+        this.instrumentation = instrumentation;
+        this.context = context;
+        String local = System.getenv("LOCALAPPDATA");
+        Path root = local == null || local.isEmpty()
+                ? Paths.get(System.getProperty("java.io.tmpdir")) : Paths.get(local);
+        statusPath = root.resolve("MooClient").resolve("bridge.status");
+        scheduler = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable task) {
+                Thread thread = new Thread(task, "MooClient bridge");
+                thread.setDaemon(true);
+                return thread;
+            }
+        });
+    }
+
+    public static void start(Instrumentation instrumentation) {
+        if (instrumentation == null || !STARTED.compareAndSet(false, true)) return;
+        long context = MooNative.create();
+        if (context == 0) throw new IllegalStateException("Native MooClient context unavailable");
+        final GameBridge bridge = new GameBridge(instrumentation, context);
+        bridge.publish("waiting_game");
+        Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
+            @Override
+            public void run() {
+                bridge.close();
+            }
+        }, "MooClient shutdown"));
+        bridge.scheduler.scheduleAtFixedRate(new Runnable() {
+            @Override
+            public void run() {
+                bridge.poll();
+            }
+        }, 0, 50, TimeUnit.MILLISECONDS);
+    }
+
+    private void poll() {
+        if (!active) return;
+        try {
+            Bindings current = bindings;
+            if (current == null) {
+                for (Class<?> candidate : instrumentation.getAllLoadedClasses()) {
+                    String name = candidate.getName();
+                    if (!"ave".equals(name) && !"net.minecraft.client.Minecraft".equals(name)) {
+                        continue;
+                    }
+                    current = Bindings.resolve(candidate);
+                    bindings = current;
+                    mappedAtNanos = System.nanoTime();
+                    publish("mapped");
+                    break;
+                }
+            }
+            // Allow normal client startup to initialize Minecraft before the
+            // first reflective singleton call from our scheduler thread.
+            if (current == null || System.nanoTime() - mappedAtNanos < 1_000_000_000L
+                    || !queued.compareAndSet(false, true)) return;
+            final Bindings game = current;
+            Object minecraft = game.singleton.invoke(null);
+            if (minecraft == null) {
+                queued.set(false);
+                return;
+            }
+            game.enqueue.invoke(minecraft, new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        tick(game);
+                    } finally {
+                        queued.set(false);
+                    }
+                }
+            });
+        } catch (Throwable failure) {
+            queued.set(false);
+            fail("mapping_or_schedule", failure);
+        }
+    }
+
+    private synchronized void tick(Bindings game) {
+        if (!active) return;
+        try {
+            long nowMs = (System.nanoTime() - START_NANOS) / 1_000_000L;
+            AgentSettings config = settings.refresh(nowMs);
+            if (!config.sameAimConfiguration(configuredAim)) {
+                int[] aim = config.aim;
+                int result = MooNative.configure(context, config.aimMode, aim[0], aim[1],
+                        aim[2], aim[3], aim[4], aim[5]);
+                if (result < 0) throw new IllegalStateException("Invalid Aim Assist configuration");
+                configuredAim = config;
+            }
+
+            Object minecraft = game.singleton.invoke(null);
+            Object player = minecraft == null ? null : game.player.get(minecraft);
+            Object world = minecraft == null ? null : game.world.get(minecraft);
+            if (player == null || world == null) {
+                resetWithoutWorld(nowMs, config);
+                publish("waiting_world");
+                return;
+            }
+            worldTicks++;
+
+            boolean focused = game.focused.getBoolean(minecraft);
+            boolean menuOpen = game.currentScreen.get(minecraft) != null;
+            boolean alive = callBoolean(game.isAlive, player)
+                    && !callBoolean(game.isSpectator, player);
+            Object key = game.attackKey.get(game.gameSettings.get(minecraft));
+            boolean attacking = callBoolean(game.isKeyDown, key);
+            boolean usingItem = callBoolean(game.isUsingItem, player);
+            boolean mining = attacking && game.isMiningBlock(minecraft);
+            int aimFlags = bits(config.aimEnabled && alive, focused, menuOpen,
+                    attacking, usingItem, mining);
+            double[] playerValues = new double[]{
+                    game.x.getDouble(player), game.y.getDouble(player), game.z.getDouble(player),
+                    ((Number) game.eyeHeight.invoke(player)).doubleValue(),
+                    game.yaw.getFloat(player), game.pitch.getFloat(player)};
+            Targets targets = config.aimEnabled && focused && !menuOpen && attacking
+                    && !usingItem && !mining && alive
+                    ? game.targets(world, player) : Targets.EMPTY;
+            int aimResult = MooNative.aimTick(context, nowMs, aimFlags, playerValues,
+                    targets.ids, targets.positions, targets.flags, output);
+            if (aimResult < 0) throw new IllegalStateException("Native Aim Assist tick failed");
+            if (aimResult == 1) {
+                if (!Double.isFinite(output[0]) || !Double.isFinite(output[1])
+                        || Math.abs(output[0]) > 45 || Math.abs(output[1]) > 45) {
+                    throw new IllegalStateException("Native Aim Assist output out of range");
+                }
+                game.yaw.setFloat(player, game.yaw.getFloat(player) + (float) output[0]);
+                float pitch = game.pitch.getFloat(player) + (float) output[1];
+                game.pitch.setFloat(player, Math.max(-90.0f, Math.min(90.0f, pitch)));
+                if (Math.abs(output[0]) > 0.0001 || Math.abs(output[1]) > 0.0001) {
+                    aimApplied++;
+                }
+            }
+            // Server-only rotations require a separate packet adapter.
+
+            Object capabilities = game.capabilities.get(player);
+            boolean flying = capabilities != null && game.isFlying.getBoolean(capabilities);
+            int jumpFlags = bits(config.jumpEnabled, game.onGround.getBoolean(player), alive,
+                    focused, menuOpen, callBoolean(game.inWater, player),
+                    callBoolean(game.inLava, player), game.riding.get(player) != null, flying);
+            int jumpResult = MooNative.jumpTick(context, nowMs, jumpFlags,
+                    game.hurtTime.getInt(player), config.jumpDelayMs, config.jumpMaxWaitMs);
+            if (jumpResult < 0) throw new IllegalStateException("Native Jump Reset tick failed");
+            if (jumpResult == 1) {
+                game.jump.invoke(player);
+                jumpApplied++;
+            }
+            publish("ready");
+        } catch (Throwable failure) {
+            fail("tick", failure);
+        }
+    }
+
+    private void resetWithoutWorld(long nowMs, AgentSettings config) {
+        int aim = MooNative.aimTick(context, nowMs, 0, EMPTY_PLAYER,
+                EMPTY_IDS, EMPTY_TARGETS, EMPTY_FLAGS, output);
+        int jump = MooNative.jumpTick(context, nowMs, 0, 0,
+                config.jumpDelayMs, config.jumpMaxWaitMs);
+        if (aim < 0 || jump < 0) throw new IllegalStateException("Native reset failed");
+    }
+
+    private static int bits(boolean... values) {
+        int result = 0;
+        for (int i = 0; i < values.length; i++) if (values[i]) result |= 1 << i;
+        return result;
+    }
+
+    private static boolean callBoolean(Method method, Object owner, Object... arguments)
+            throws ReflectiveOperationException {
+        return (Boolean) method.invoke(owner, arguments);
+    }
+
+    private synchronized void fail(String stage, Throwable failure) {
+        if (!active) return;
+        active = false;
+        scheduler.shutdownNow();
+        publish("error_" + stage);
+        System.err.println("[MooClient] bridge " + stage + ": "
+                + failure.getClass().getSimpleName());
+        MooNative.destroy(context);
+    }
+
+    private synchronized void close() {
+        if (!active) return;
+        active = false;
+        scheduler.shutdownNow();
+        publish("stopped");
+        MooNative.destroy(context);
+    }
+
+    private synchronized void publish(String state) {
+        long now = System.currentTimeMillis();
+        if (state.equals(publishedState) && now - lastPublishMs < 5000) return;
+        publishedState = state;
+        lastPublishMs = now;
+        try {
+            Files.createDirectories(statusPath.getParent());
+            Path part = statusPath.resolveSibling("bridge.status.tmp");
+            Files.write(part, ("state=" + state + "\nupdated_ms=" + now
+                    + "\nworld_ticks=" + worldTicks
+                    + "\naim_applied=" + aimApplied
+                    + "\njump_applied=" + jumpApplied + "\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            try {
+                Files.move(part, statusPath, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(part, statusPath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException ignored) {
+            // Status reporting must never interrupt the game.
+        }
+    }
+
+    /** Resolved members of this exact game classloader; no MCP classes on our classpath. */
+    private static final class Bindings {
+        final Method singleton, enqueue, eyeHeight, isAlive, isSpectator, isUsingItem;
+        final Method isKeyDown, lineOfSight, isInvisible, getTeam;
+        final Method entityId, inWater, inLava, jump;
+        final Field world, player, gameSettings, currentScreen, focused, objectMouseOver;
+        final Field hitType, attackKey, players, x, y, z, yaw, pitch, height;
+        final Field onGround, hurtTime, capabilities, isFlying, riding;
+        final Class<?> entityClass, playerClass;
+
+        private Bindings(Class<?> minecraft) throws ReflectiveOperationException {
+            singleton = method(minecraft, new Class<?>[0], "A", "getMinecraft");
+            enqueue = method(minecraft, new Class<?>[]{Runnable.class}, "a", "addScheduledTask");
+            world = field(minecraft, "f", "theWorld");
+            player = field(minecraft, "h", "thePlayer");
+            gameSettings = field(minecraft, "t", "gameSettings");
+            currentScreen = field(minecraft, "m", "currentScreen");
+            focused = field(minecraft, "r", "inGameHasFocus");
+            objectMouseOver = field(minecraft, "s", "objectMouseOver");
+            hitType = field(objectMouseOver.getType(), "a", "typeOfHit");
+            attackKey = field(gameSettings.getType(), "ai", "keyBindAttack");
+            isKeyDown = method(attackKey.getType(), new Class<?>[0], "d", "isKeyDown");
+            players = field(world.getType(), "j", "playerEntities");
+            playerClass = player.getType();
+            x = field(playerClass, "s", "posX");
+            y = field(playerClass, "t", "posY");
+            z = field(playerClass, "u", "posZ");
+            yaw = field(playerClass, "y", "rotationYaw");
+            pitch = field(playerClass, "z", "rotationPitch");
+            height = field(playerClass, "K", "height");
+            onGround = field(playerClass, "C", "onGround");
+            hurtTime = field(playerClass, "au", "hurtTime");
+            capabilities = field(playerClass, "bA", "capabilities");
+            isFlying = field(capabilities.getType(), "b", "isFlying");
+            riding = field(playerClass, "m", "ridingEntity");
+            entityClass = x.getDeclaringClass();
+            entityId = method(playerClass, new Class<?>[0], "F", "getEntityId");
+            eyeHeight = method(playerClass, new Class<?>[0], "aS", "getEyeHeight");
+            isAlive = method(playerClass, new Class<?>[0], "ai", "isEntityAlive");
+            isSpectator = method(playerClass, new Class<?>[0], "v", "isSpectator");
+            isUsingItem = method(playerClass, new Class<?>[0], "bS", "isUsingItem");
+            getTeam = method(playerClass, new Class<?>[0], "bO", "getTeam");
+            isInvisible = method(playerClass,
+                    new Class<?>[]{getTeam.getDeclaringClass()},
+                    "f", "isInvisibleToPlayer");
+            lineOfSight = method(playerClass, new Class<?>[]{entityClass}, "t", "canEntityBeSeen");
+            inWater = method(playerClass, new Class<?>[0], "V", "isInWater");
+            inLava = method(playerClass, new Class<?>[0], "ab", "isInLava");
+            jump = method(playerClass, new Class<?>[0], "bF", "jump");
+            if (singleton.getReturnType() != minecraft || !List.class.isAssignableFrom(players.getType())
+                    || x.getType() != double.class || y.getType() != double.class
+                    || z.getType() != double.class || yaw.getType() != float.class
+                    || pitch.getType() != float.class || height.getType() != float.class
+                    || onGround.getType() != boolean.class || hurtTime.getType() != int.class
+                    || focused.getType() != boolean.class || isFlying.getType() != boolean.class
+                    || eyeHeight.getReturnType() != float.class
+                    || entityId.getReturnType() != int.class
+                    || isAlive.getReturnType() != boolean.class
+                    || isSpectator.getReturnType() != boolean.class
+                    || isUsingItem.getReturnType() != boolean.class
+                    || isKeyDown.getReturnType() != boolean.class
+                    || isInvisible.getReturnType() != boolean.class
+                    || lineOfSight.getReturnType() != boolean.class
+                    || inWater.getReturnType() != boolean.class
+                    || inLava.getReturnType() != boolean.class
+                    || !hitType.getType().isEnum()
+                    || !entityClass.isAssignableFrom(riding.getType())) {
+                throw new NoSuchFieldException("Minecraft 1.8.9 layout mismatch");
+            }
+        }
+
+        static Bindings resolve(Class<?> minecraft) throws ReflectiveOperationException {
+            return new Bindings(minecraft);
+        }
+
+        boolean isMiningBlock(Object minecraft) throws ReflectiveOperationException {
+            Object hit = objectMouseOver.get(minecraft);
+            if (hit == null) return false;
+            Object kind = hitType.get(hit);
+            return kind instanceof Enum && "BLOCK".equals(((Enum<?>) kind).name());
+        }
+
+        Targets targets(Object worldObject, Object local) throws ReflectiveOperationException {
+            Object source = players.get(worldObject);
+            if (!(source instanceof List)) return Targets.EMPTY;
+            List<?> all = (List<?>) source;
+            List<Object> selected = new ArrayList<Object>(Math.min(all.size(), 64));
+            Object localTeam = getTeam.invoke(local);
+            for (Object candidate : all) {
+                if (candidate == null || candidate == local || !entityClass.isInstance(candidate)
+                        || !callBoolean(isAlive, candidate)
+                        || callBoolean(isSpectator, candidate)
+                        || callBoolean(isInvisible, candidate, local)
+                        || !callBoolean(lineOfSight, local, candidate)) continue;
+                Object team = getTeam.invoke(candidate);
+                if (localTeam != null && localTeam.equals(team)) continue;
+                selected.add(candidate);
+                if (selected.size() == 4096) break;
+            }
+            int count = selected.size();
+            long[] ids = new long[count];
+            double[] positions = new double[count * 4];
+            byte[] flags = new byte[count];
+            for (int i = 0; i < count; i++) {
+                Object target = selected.get(i);
+                ids[i] = ((Number) entityId.invoke(target)).longValue();
+                positions[i * 4] = x.getDouble(target);
+                positions[i * 4 + 1] = y.getDouble(target);
+                positions[i * 4 + 2] = z.getDouble(target);
+                positions[i * 4 + 3] = height.getFloat(target);
+                flags[i] = 3;
+            }
+            return new Targets(ids, positions, flags);
+        }
+
+        private static Field field(Class<?> type, String... names) throws NoSuchFieldException {
+            for (String name : names) {
+                for (Class<?> owner = type; owner != null; owner = owner.getSuperclass()) {
+                    try {
+                        Field value = owner.getDeclaredField(name);
+                        value.setAccessible(true);
+                        return value;
+                    } catch (NoSuchFieldException absent) {
+                        // Try the next owner or name.
+                    }
+                }
+            }
+            throw new NoSuchFieldException(type.getName());
+        }
+
+        private static Method method(Class<?> type, Class<?>[] arguments, String... names)
+                throws NoSuchMethodException {
+            for (String name : names) {
+                for (Class<?> owner = type; owner != null; owner = owner.getSuperclass()) {
+                    try {
+                        Method value = owner.getDeclaredMethod(name, arguments);
+                        value.setAccessible(true);
+                        return value;
+                    } catch (NoSuchMethodException absent) {
+                        // Try the next owner or name.
+                    }
+                }
+            }
+            throw new NoSuchMethodException(type.getName());
+        }
+    }
+
+    private static final class Targets {
+        static final Targets EMPTY = new Targets(EMPTY_IDS, EMPTY_TARGETS, EMPTY_FLAGS);
+        final long[] ids;
+        final double[] positions;
+        final byte[] flags;
+
+        Targets(long[] ids, double[] positions, byte[] flags) {
+            this.ids = ids;
+            this.positions = positions;
+            this.flags = flags;
+        }
+    }
+}

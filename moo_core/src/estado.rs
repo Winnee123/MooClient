@@ -11,7 +11,7 @@ use crate::{
     modules::Categoria,
     panel::{
         ajuste_aim_visible, aplicar_slider, hit_test_menu, layout_hud_pagina,
-        layout_modulos_pagina, layout_panel, Hover, PASO_MODULO, RANGOS_AIM,
+        layout_modulos_pagina, layout_panel, Hover, PASO_MODULO, RANGOS_AIM, RANGOS_JUMP_RESET,
     },
 };
 
@@ -27,6 +27,7 @@ pub struct ArrastreHud {
 const SLIDER_CPS: u8 = 3;
 const SLIDER_CPS_MAX: u8 = 4;
 const SLIDER_AIM_BASE: u8 = 5;
+const SLIDER_JUMP_RESET_BASE: u8 = SLIDER_AIM_BASE + RANGOS_AIM.len() as u8;
 const DURACION_ARO: Duration = Duration::from_millis(200);
 
 pub struct Estado {
@@ -342,6 +343,11 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
             actualizar_slider(st, SLIDER_AIM_BASE + i as u8, &lp, x);
         }
         Some(Hover::AimSlider(_)) => {}
+        Some(Hover::JumpResetSlider(i)) if i < RANGOS_JUMP_RESET.len() => {
+            st.slider = Some(SLIDER_JUMP_RESET_BASE + i as u8);
+            actualizar_slider(st, SLIDER_JUMP_RESET_BASE + i as u8, &lp, x);
+        }
+        Some(Hover::JumpResetSlider(_)) => {}
         Some(Hover::Modulo(indice)) => {
             let modulo = &crate::modules::MODULOS[indice];
             if modulo.id == "gui" {
@@ -405,6 +411,48 @@ pub fn clic_derecho(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> bool {
 }
 
 fn actualizar_slider(st: &mut Estado, canal: u8, lp: &crate::panel::PanelLayout, x: i32) -> bool {
+    if canal >= SLIDER_JUMP_RESET_BASE {
+        let indice = (canal - SLIDER_JUMP_RESET_BASE) as usize;
+        let Some(&(minimo, maximo)) = RANGOS_JUMP_RESET.get(indice) else {
+            return false;
+        };
+        let Some(seleccion) = st.modulo_seleccionado else {
+            return false;
+        };
+        if crate::modules::MODULOS[seleccion].id != "jump_reset" {
+            return false;
+        }
+        let mp = layout_modulos_pagina(
+            lp,
+            Categoria::Move,
+            st.scroll,
+            st.modulo_seleccionado,
+            &st.config,
+            st.ritmo,
+        );
+        let pista = mp.jump_reset_sliders[indice];
+        if pista.ancho() <= 0 {
+            return false;
+        }
+        let ancho = pista.ancho() as u32;
+        let dx = (x - pista.l).clamp(0, pista.ancho()) as u32;
+        let valor = minimo + (dx * (maximo - minimo) + ancho / 2) / ancho;
+        let antes = (
+            st.config.jump_reset_delay_ms,
+            st.config.jump_reset_max_wait_ms,
+        );
+        if indice == 0 {
+            st.config.jump_reset_delay_ms = valor.min(st.config.jump_reset_max_wait_ms);
+        } else {
+            st.config.jump_reset_max_wait_ms = valor;
+            st.config.jump_reset_delay_ms = st.config.jump_reset_delay_ms.min(valor);
+        }
+        return antes
+            != (
+                st.config.jump_reset_delay_ms,
+                st.config.jump_reset_max_wait_ms,
+            );
+    }
     if canal >= SLIDER_AIM_BASE {
         let indice = (canal - SLIDER_AIM_BASE) as usize;
         let Some(&(minimo, maximo)) = RANGOS_AIM.get(indice) else {
@@ -771,6 +819,45 @@ mod tests {
             st.ritmo,
         );
         assert!(auto.cps.ancho() > 0 && auto.aim_modos[0].ancho() == 0);
+    }
+
+    #[test]
+    fn seleccion_jump_reset_pendiente_guarda_ajustes_sin_activar_el_modulo() {
+        let (w, h) = (1280, 720);
+        let mut st = estado_con_menu(w, h);
+        st.pestana = Categoria::Move;
+        abrir_modulo(&mut st, w, h, "jump_reset");
+        let indice = indice_por_id("jump_reset").unwrap();
+        let mp = layout_modulos_pagina(
+            &layout_panel(w, h),
+            st.pestana,
+            0,
+            Some(indice),
+            &st.config,
+            false,
+        );
+        let espera = mp.jump_reset_sliders[1];
+        let y = (espera.t + espera.b) / 2;
+        assert!(!clic_abajo(&mut st, w, h, (espera.l + espera.r) / 2, y).guardar);
+        assert_eq!(st.slider, Some(SLIDER_JUMP_RESET_BASE + 1));
+        assert!(movimiento(&mut st, w, h, espera.r + 20, y));
+        assert_eq!(st.config.jump_reset_max_wait_ms, RANGOS_JUMP_RESET[1].1);
+        assert!(soltar(&mut st));
+
+        let retraso = mp.jump_reset_sliders[0];
+        let y = (retraso.t + retraso.b) / 2;
+        assert!(!clic_abajo(&mut st, w, h, (retraso.l + retraso.r) / 2, y).guardar);
+        assert!((990..=1010).contains(&st.config.jump_reset_delay_ms));
+        assert!(soltar(&mut st));
+
+        assert!(!clic_abajo(&mut st, w, h, espera.l, (espera.t + espera.b) / 2).guardar);
+        assert_eq!(st.config.jump_reset_max_wait_ms, 0);
+        assert_eq!(st.config.jump_reset_delay_ms, 0);
+        assert!(soltar(&mut st));
+        assert_eq!(Config::parsear(&st.config.a_json()), st.config);
+        assert!(!st.config.modulo_activo(indice));
+        assert!(!clic_abajo(&mut st, w, h, mp.interruptor.l + 4, mp.interruptor.t + 4,).guardar);
+        assert!(!st.config.modulo_activo(indice));
     }
 
     #[test]

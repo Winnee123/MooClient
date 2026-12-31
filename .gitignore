@@ -1,0 +1,6 @@
+**/target/
+**/target-msvc/
+moo_agent/build/
+moo_core/*.log
+moo_dll_test/target-msvc/
+dist/

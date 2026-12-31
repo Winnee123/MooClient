@@ -8,6 +8,7 @@ mod estado;
 mod grafico;
 mod hud;
 mod imgui_renderer;
+pub mod jump_reset;
 mod modules;
 mod panel;
 mod perfiles;

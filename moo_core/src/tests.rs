@@ -165,7 +165,7 @@ fn compatibilidad_del_catalogo_y_controles() {
             );
         }
     }
-    assert_eq!(totales, [46, 21]);
+    assert_eq!(totales, [46, 22]);
     for (w, h) in [(320, 320), (410, 390), (640, 430), (854, 480), (1280, 720)] {
         let lp = layout_panel(w, h);
         let mp = layout_modulos_pagina(

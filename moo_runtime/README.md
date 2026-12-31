@@ -1,6 +1,14 @@
 # Integración del runtime nativo
 
-Este crate entrega el motor de Aim Assist mediante una ABI C. No es un agente JNI ni un adaptador de Minecraft: el componente anfitrión debe obtener el estado real del juego y aplicar la salida.
+Este crate entrega los motores de Aim Assist y Jump Reset mediante una ABI C y los métodos JNI de `moo.MooNative`. El agente Java de MooClient debe obtener el estado real del juego y aplicar la salida; esta DLL no busca la JVM ni lee memoria de otros procesos.
+
+## Puente JNI
+
+`moo.MooNative` expone `create`, `destroy`, `configure`, `aimTick` y `jumpTick`. Java entrega un snapshot por tick. Un contexto inexistente devuelve `-1`, datos inválidos devuelven `-2` y un fallo interno devuelve `-3`.
+
+`aimTick` recibe el jugador como seis valores `x, y, z, eyeHeight, yaw, pitch`. Cada objetivo ocupa cuatro valores `x, y, z, height`; sus flags indican elegibilidad y visibilidad. La salida `1` indica deltas de cámara. La salida `2` indica rotación absoluta para servidor y requiere una integración distinta antes de habilitar Silent.
+
+`jumpTick` devuelve `1` una vez cuando corresponde pedir un salto. Sus flags representan habilitado, suelo, vida, foco, pantalla abierta, agua, lava, montura y vuelo (bits 0 a 8). Ambos motores requieren un reloj monotónico y snapshots del juego, no solo pruebas con datos ficticios.
 
 ## Orden de integración
 
@@ -27,10 +35,10 @@ Este crate entrega el motor de Aim Assist mediante una ABI C. No es un agente JN
 
 ## Lo que aún debe implementar el adaptador del juego
 
-Para Minecraft 1.8.9 hacen falta, como mínimo, una conexión válida con la JVM del proceso, acceso al classloader correcto del cliente, resolución de las clases y campos de jugador/mundo/entidades de la distribución concreta, conversión de entidades a snapshots, y aplicación de deltas de cámara. Silent necesita además una integración de paquetes compatible y separada.
+Para Minecraft 1.8.9 hacen falta, como mínimo, un agente cargado al iniciar la JVM, acceso al classloader correcto del cliente, resolución de las clases y campos de jugador/mundo/entidades de la distribución concreta, conversión de entidades a snapshots y aplicación de deltas de cámara. Silent necesita además una integración de paquetes compatible y separada.
 
 No se debe asumir que los nombres MCP están presentes en Lunar u otra distribución: pueden estar ofuscados, remapeados o cargados por un classloader propio. Tampoco es seguro llamar a `FindClass` desde cualquier hilo nativo y esperar que encuentre clases del cliente. El adaptador debe resolver las clases desde el classloader de juego y respetar el ciclo/hilo del cliente.
 
 ## Estado
 
-La ABI y el motor Rust están implementados en este repositorio. No hay todavía un adaptador JVM/Minecraft ni una fuente de snapshots reales. Por ello, Aim Assist sigue siendo **no integrado in-game**. La compilación y las pruebas deben ejecutarse en Windows con la toolchain Rust antes de distribuir la DLL.
+La ABI C, el puente JNI y ambos motores Rust están implementados. La conexión con el Lunar 1.8.9 instalado y el comportamiento de Aim Assist y Jump Reset aún necesitan una prueba dentro del juego; compilar los motores por sí solo no verifica esa integración.
