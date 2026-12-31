@@ -69,32 +69,12 @@ pub enum Motor {
 impl Modulo {
     pub fn motor(&self) -> Motor {
         match self.id {
-            // HUD / utilidades del panel (ya estaban disponibles).
+            // Se ejecutan en el proceso del panel y no dependen de estado de Minecraft.
             "gui" | "mod_overlay" | "notifications" | "debug" | "auto_clicker" => Motor::Local,
-            // Combat — implementado en Slinky (Combat.java).
-            "auto_block" | "auto_weapon" | "criticals" | "hit_select" | "sprint_reset" => {
-                Motor::Local
-            }
-            // Move — implementado en Slinky (Movement.java / Combat.java).
-            "fast_accel" | "instant_stop" | "inv_walk" | "keep_sprint" | "no_slow"
-            | "null_move" | "safe_walk" | "sprint" | "strafe" => Motor::Local,
-            // Block — implementado en Slinky (Building.java / UseItems.java).
-            "auto_tool" | "block_in" | "bridge_assist" | "clutch" | "fast_place" | "fast_mine" => {
-                Motor::Local
-            }
-            // Player — implementado en Slinky (PlayerMods.java / UseItems.java).
-            "auto_pot" | "auto_rod" | "auto_soup" | "inv_manager" | "refill" => Motor::Local,
-            // Others — implementado en Slinky (Combat.java / UseItems.java).
-            "anti_bot" | "chest_stealer" | "friends" | "ping_fix" | "teams" => Motor::Local,
-            // Visuals — implementado en Slinky (Visuals.java / FreeLook.java / CameraEffects.java).
-            "anti_debuff" | "block_esp" | "chest_esp" | "free_look" | "indicators" | "item_esp"
-            | "name_tags" | "no_hurt_cam" | "player_esp" | "pointers" | "trajectories" => {
-                Motor::Local
-            }
-            // Estos módulos necesitan datos y cambios en el ciclo de Minecraft.
-            // El HUD local aún no dispone de un adaptador para ellos.
-            "aim_assist" | "no_hit_delay" | "no_jump_delay" => Motor::Pendiente,
-            // Pendiente: no hay implementación conectada al juego.
+
+            // Todo módulo que necesite leer o modificar el mundo, jugador, inventario,
+            // cámara o ciclo de ticks permanece pendiente hasta tener un adaptador
+            // de juego propio y verificable. El código portado de Slinky no basta.
             _ => Motor::Pendiente,
         }
     }
