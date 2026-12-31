@@ -544,6 +544,25 @@ mod tests {
     }
 
     #[test]
+    fn solo_los_modulos_con_runtime_local_aparecen_disponibles() {
+        let disponibles: HashSet<_> = MODULOS
+            .iter()
+            .filter(|modulo| modulo.disponible())
+            .map(|modulo| modulo.id)
+            .collect();
+        let esperados: HashSet<_> = [
+            "gui",
+            "mod_overlay",
+            "notifications",
+            "debug",
+            "auto_clicker",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(disponibles, esperados);
+    }
+
+    #[test]
     fn identificadores_y_nombres_son_unicos() {
         let mut ids = HashSet::new();
         let mut nombres = HashSet::new();
