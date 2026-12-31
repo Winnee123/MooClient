@@ -19,9 +19,11 @@ MooClient.exe / HUD ── config.json ──► agente Java al inicio de Lunar
 
 `moo_agent` resuelve los miembros de Minecraft 1.8.9 por reflexión en la JVM
 iniciada por Lunar. Al seleccionar MooClient, el EXE extrae el agente, añade
-su argumento `-javaagent` a un perfil estándar Lunar 1.8.9 sin Forge y abre
-ese perfil. Para instalarlo deben estar cerrados el juego y el launcher de
-Lunar: una sesión ya abierta no puede cargar el agente a posteriori.
+su argumento `-javaagent` a un perfil estándar Lunar 1.8.9 sin Forge e intenta
+abrir ese perfil. Si el enlace no abre Lunar, abre el launcher y pulsa Jugar
+en el perfil 1.8.9 estándar. Para instalarlo deben estar cerrados el juego y
+el launcher de Lunar: una sesión ya abierta no puede cargar el agente a
+posteriori.
 
 El launcher solo indica que MooClient está activo después de recibir un
 `bridge.status` reciente con el PID del juego y ticks de mundo. Los contadores `aim_applied` y
