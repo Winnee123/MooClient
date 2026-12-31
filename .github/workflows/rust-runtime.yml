@@ -1,0 +1,42 @@
+name: Rust runtime
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "moo_core/**"
+      - "moo_runtime/**"
+      - ".github/workflows/rust-runtime.yml"
+  pull_request:
+    paths:
+      - "moo_core/**"
+      - "moo_runtime/**"
+      - ".github/workflows/rust-runtime.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-runtime:
+    name: Build and test native runtime (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            moo_core
+            moo_runtime
+
+      - name: Test MooCore
+        run: cargo test --manifest-path moo_core/Cargo.toml
+
+      - name: Build Moo runtime DLL
+        run: cargo build --manifest-path moo_runtime/Cargo.toml --release
