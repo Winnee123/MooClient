@@ -304,6 +304,28 @@ impl Moo {
     }
 
     fn iniciar_moo(&mut self) -> Result<moo_core::Control, String> {
+        // The HUD is usable during an existing game. Profile writes are only
+        // for the next JVM startup and must not block the overlay mid-game.
+        let game_running = !minecraft::pids_del_juego().is_empty();
+        let (control, setup_error) = iniciar_hud_moo(
+            game_running,
+            || {
+                moo_core::Control::iniciar(minecraft::es_ventana_del_juego)
+                    .map_err(|error| error.to_string())
+            },
+            || self.preparar_perfil_moo(),
+        )?;
+        if let Some(error) = setup_error {
+            self.notificacion = Some(login::Notificacion::nueva(
+                "MooClient".to_owned(),
+                error,
+                Duration::from_secs(10),
+            ));
+        }
+        Ok(control)
+    }
+
+    fn preparar_perfil_moo(&mut self) -> Result<(), String> {
         let jar = lunar_agent::extract_local_bundle()?;
         let setup = profile_setup::ProfileSetup::open_default()?;
         let profiles = setup.eligible_profiles()?;
@@ -322,11 +344,26 @@ impl Moo {
             }
         };
         setup.install(&profile_id, &jar)?;
-        let control = moo_core::Control::iniciar(minecraft::es_ventana_del_juego)
-            .map_err(|error| error.to_string())?;
         self.minecraft.abrir_perfil_lunar(&profile_id)?;
-        Ok(control)
+        Ok(())
     }
+}
+
+/// Keep the local HUD alive even if Lunar profile setup fails. A running game
+/// already has its JVM arguments fixed, so profile installation waits until
+/// its next launch.
+fn iniciar_hud_moo<T>(
+    game_running: bool,
+    start_hud: impl FnOnce() -> Result<T, String>,
+    prepare_profile: impl FnOnce() -> Result<(), String>,
+) -> Result<(T, Option<String>), String> {
+    let hud = start_hud()?;
+    let setup_error = if game_running {
+        None
+    } else {
+        prepare_profile().err()
+    };
+    Ok((hud, setup_error))
 }
 
 impl eframe::App for Moo {
@@ -451,6 +488,39 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn hud_de_partida_activa_no_intenta_cambiar_el_perfil() {
+        let (hud, setup_error) = iniciar_hud_moo(
+            true,
+            || Ok(42),
+            || panic!("no se debe cambiar el perfil mientras la partida está abierta"),
+        )
+        .unwrap();
+        assert_eq!(hud, 42);
+        assert_eq!(setup_error, None);
+    }
+
+    #[test]
+    fn fallo_al_preparar_lunar_no_cierra_el_hud() {
+        let hud_started = Cell::new(false);
+        let (hud, setup_error) = iniciar_hud_moo(
+            false,
+            || {
+                hud_started.set(true);
+                Ok(42)
+            },
+            || {
+                assert!(hud_started.get(), "el HUD debe iniciarse antes del perfil");
+                Err("Lunar está abierto".to_owned())
+            },
+        )
+        .unwrap();
+        assert_eq!(hud, 42);
+        assert_eq!(setup_error.as_deref(), Some("Lunar está abierto"));
+    }
+
     #[test]
     fn icono_de_la_ventana() {
         let icono = icono();
