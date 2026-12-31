@@ -198,3 +198,113 @@ pub unsafe extern "C" fn moo_runtime_reset(runtime: *mut MooRuntime) -> i32 {
     runtime.aim.reiniciar();
     0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expone_version_abi_y_contexto_creable() {
+        assert_eq!(moo_abi_version(), 1);
+        let runtime = moo_runtime_create();
+        assert!(!runtime.is_null());
+        unsafe { moo_runtime_destroy(runtime) };
+    }
+
+    #[test]
+    fn valida_modo_y_rechaza_contexto_nulo() {
+        let runtime = moo_runtime_create();
+        unsafe {
+            assert_eq!(
+                moo_runtime_configure(runtime, 99, 90, 40, 30, 30, 0, 0),
+                -2
+            );
+            assert_eq!(
+                moo_runtime_configure(runtime, 0, 90, 40, 30, 30, 0, 0),
+                0
+            );
+            assert_eq!(
+                moo_runtime_configure(std::ptr::null_mut(), 0, 90, 40, 30, 30, 0, 0),
+                -1
+            );
+            moo_runtime_destroy(runtime);
+        }
+    }
+
+    #[test]
+    fn tick_sin_objetivos_devuelve_salida_vacia() {
+        let runtime = moo_runtime_create();
+        let frame = MooFrame {
+            now_ms: 1,
+            enabled: 1,
+            focused: 1,
+            attacking: 1,
+            eye_height: 1.62,
+            ..MooFrame::default()
+        };
+        let mut output = MooOutput {
+            kind: 99,
+            target_id: 99,
+            yaw: 99.0,
+            pitch: 99.0,
+        };
+
+        let result = unsafe {
+            moo_runtime_tick(
+                runtime,
+                &frame,
+                std::ptr::null(),
+                0,
+                &mut output,
+            )
+        };
+
+        assert_eq!(result, 0);
+        assert_eq!(output.kind, 0);
+        assert_eq!(output.target_id, 0);
+        assert_eq!(output.yaw, 0.0);
+        assert_eq!(output.pitch, 0.0);
+        unsafe { moo_runtime_destroy(runtime) };
+    }
+
+    #[test]
+    fn tick_rechaza_argumentos_invalidos() {
+        let runtime = moo_runtime_create();
+        let frame = MooFrame::default();
+        let mut output = MooOutput::default();
+
+        unsafe {
+            assert_eq!(
+                moo_runtime_tick(
+                    runtime,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    &mut output
+                ),
+                -1
+            );
+            assert_eq!(
+                moo_runtime_tick(
+                    runtime,
+                    &frame,
+                    std::ptr::null(),
+                    1,
+                    &mut output
+                ),
+                -2
+            );
+            assert_eq!(
+                moo_runtime_tick(
+                    runtime,
+                    &frame,
+                    std::ptr::null(),
+                    MAX_TARGETS + 1,
+                    &mut output
+                ),
+                -2
+            );
+            moo_runtime_destroy(runtime);
+        }
+    }
+}
