@@ -26,6 +26,17 @@ Para conectarlo, un adaptador dentro del cliente de juego debe enviar cada tick 
 
 `moo_core` es una biblioteca Rust `rlib` enlazada dentro de `MooClient.exe`, no una DLL cargada en Minecraft. El launcher no incluye una DLL propia de MooClient conectada a la JVM; `modules/libslinky.dll` corresponde a la opción separada Slinky y no forma parte de Aim Assist de MooClient. El método local `SendInput` tampoco permite saber si la mira está sobre un bloque, si hay inventario abierto o qué arma sostiene el jugador. Por eso **Allow breaking blocks**, las condiciones de inventario y arma, y los filtros de entidades no aparecen como opciones activas: con el método actual no tendrían efecto fiable.
 
+
+## Estado real de los módulos
+
+El panel externo no está conectado al ciclo de actualización de Minecraft. Por eso, los únicos módulos que se consideran disponibles en esta compilación son **GUI**, **Mod Overlay**, **Notifications**, **Debug** y **AutoClicker**. Los módulos que necesitan leer o cambiar el jugador, el mundo, el inventario, la cámara, los paquetes o los ticks deben permanecer como pendientes hasta que exista un adaptador propio y se prueben dentro del cliente.
+
+Los archivos Rust de `moo_core/src/slinky/` contienen lógica portada y estructuras de estado, pero no constituyen por sí solos una integración con Minecraft. En particular, `Conexion` sincroniza la configuración del panel; no obtiene snapshots del jugador ni aplica acciones en el juego. La copia de respaldo de la versión anterior incluida en este repositorio contiene ejecutables, no el proyecto fuente Forge. Por tanto, no se puede recuperar de ella directamente un adaptador Java compilable.
+
+**Jump Reset** también tiene únicamente su motor de decisión en Rust: recibe un snapshot y devuelve si corresponde saltar. Todavía necesita que el adaptador del cliente entregue el estado real en cada tick y ejecute la acción de salto.
+
+No se debe cambiar un módulo a disponible hasta completar ambas partes: (1) lectura de estado real desde el juego y (2) aplicación de su acción en el hilo/ciclo apropiado, con pruebas de integración en Minecraft 1.8.9.
+
 ## Comprobación
 
 Las pruebas de `moo_core` verifican persistencia, selección del panel y cálculo de los tres modos. Aún falta comprobar el comportamiento de Aim Assist en una partida real después de integrar el adaptador del juego.
