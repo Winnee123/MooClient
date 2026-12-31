@@ -1,0 +1,28 @@
+1 ICON "assets/icon.ico"
+
+1 VERSIONINFO
+ FILEVERSION MOO_FILEVERSION
+ PRODUCTVERSION MOO_FILEVERSION
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0
+ FILEOS 0x40004L
+ FILETYPE 1
+ FILESUBTYPE 0
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "FileDescription", "Moo Client\0"
+   VALUE "FileVersion", MOO_VERSION
+   VALUE "InternalName", "moo-client\0"
+   VALUE "OriginalFilename", "Moo Client.exe\0"
+   VALUE "ProductName", "Moo Client\0"
+   VALUE "ProductVersion", MOO_VERSION
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x0409, 1200
+ END
+END
