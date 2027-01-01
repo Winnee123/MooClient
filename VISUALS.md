@@ -1,0 +1,40 @@
+# Visuals en MooClient para Lunar 1.8.9
+
+Con el juego y el launcher de Lunar cerrados, abre el EXE actualizado y selecciona MooClient. El ejecutable contiene el agente. Si ves **update**, la partida sigue usando una versión anterior. Se necesita el protocolo 6 para los marcadores de esta versión.
+
+## Dónde están los ajustes
+
+1. Pulsa **Shift derecho** y abre **Visuals**.
+2. Haz **clic derecho** en un nombre. La rueda recorre los ajustes, incluso cuando el módulo está apagado. En ventanas amplias, el recuadro izquierdo muestra un ejemplo. Al pasar el cursor sobre varios filtros de tipo cambia el ejemplo correspondiente.
+3. En la paleta, el primer círculo usa el acento del HUD. El botón **#** permite escribir seis dígitos hexadecimales, por ejemplo `72C5F7`. Pulsa **Enter** para confirmar o **Esc** para cancelar.
+4. En las listas separa los nombres con comas. **Ctrl+A** selecciona el contenido. Puedes usar las flechas, Inicio, Fin, Suprimir y Retroceso. Una lista vacía con el filtro exclusivo activado oculta todos los elementos de esa lista.
+5. Activa el interruptor del módulo y cierra el menú. Los marcadores del mundo se muestran en primera persona y vuelven a empezar apagados después de reiniciar. Los ajustes sí se conservan.
+
+**GUI · Keystrokes** mantiene el acceso al editor del HUD con clic izquierdo. El clic derecho abre sus siete controles.
+
+## Comparación con el ZIP de Vape V4.21
+
+Hay **140 controles** repartidos en las 13 entradas configurables de Visuals. La cifra cuenta cada control de MooClient una vez, incluidos los dos accesos a controles del HUD y los ajustes propios. Un selector con varios estilos cuenta como un control. El recuento excluye Ping Fix, ubicado en Others.
+
+| Entrada | Controles | Ajustes de MooClient | Correspondencia y límites |
+| --- | ---: | --- | --- |
+| Player ESP | 16 | Estilo, marco, tamaño real, grosor, color, densidad del relleno, barra de vida, nombre, nombre mostrado, fondo del nombre, alcance, filtro Anti Bot, exclusión de compañeros y amigos, prioridad, solo lista y lista de nombres. | Box y Edges dibujan el marco y sus esquinas. Wire, Round y Stick son representaciones esquemáticas. No reproducen el modelo 3D, la silueta ni una pose articulada. True size cambia el margen en pantalla. No modifica la caja de colisión. |
+| Name Tags | 24 | Escala automática, tamaño, fondo, densidad, color, nombre mostrado y filtro Anti Bot. Jugadores, animales y criaturas tienen cinco controles independientes por grupo para activación, salud, distancia, efectos y alcance. Para jugadores también hay equipo y aviso de Fuerza. | El nombre debe estar autorizado por el juego. Solo se muestran los datos que se reciben. El equipo se resume en texto. STR indica Fuerza con partículas visibles. Quedan fuera la estimación de daño relativo y Calculate Effects. Límite de 64 bloques. |
+| GUI · Keystrokes | 7 | Mostrar teclas, WASD o flechas, texto o iconos de ratón, barra espaciadora, solo CPS, color de texto y fondo de pulsación. | Las cuatro opciones de Keystrokes están presentes. Solo CPS tiene prioridad sobre el estilo de los botones. |
+| Item ESP | 10 | Caja, etiqueta o ambas, distancia, agrupación, escala automática, tamaño de texto, filtro de objetos permitidos, lista, grosor, alcance y color. | Agrupa objetos iguales y cercanos en pantalla. Acepta nombres de las etiquetas o ID numéricos, por ejemplo `260, 264`. |
+| Block ESP | 8 | Modo de dibujo, distancia, grosor, color del borde, densidad y color de relleno, alcance y línea. | Se basa en Block Overlay. Marca el bloque bajo la mira hasta seis bloques. No hace una búsqueda de minerales ni clasifica cuevas. |
+| Chest ESP | 19 | Modo, distancia, grosor, alcance, resaltado de tapas abiertas y siete pares de interruptor y color. | De Storage ESP se incluyen cofres, cofres trampa, cofres de Ender, tolvas, hornos, dispensadores y soltadores. Algunos bloques solo aparecen al apuntarlos si no están en la lista de contenedores renderizados. Las cajas de shulker no existen en 1.8.9. No se consulta el contenido. |
+| Pointers | 7 | Punto o flecha, tamaño, separación, distancia, atenuación, alcance y color. | Adaptación de Arrows. La separación se mide respecto al marcador visible. |
+| Indicators | 14 | Tipo de aviso, etiqueta, distancia, tamaño, separación, alcance, dos colores y seis filtros individuales de proyectil. | Always, Threat y Hit Only corresponden a visible, acercamiento y posible impacto. La clasificación estima la trayectoria inmediata. Perlas, pociones y bolas de fuego usan el color especial. Los otros filtros son flechas, huevos y bolas de nieve. |
+| Trajectories | 6 | Puntos o línea, simulación del arco a plena carga, tamaño y colores de trayectoria, inicio e impacto. | El arco sin tensar solo muestra una previsión. También se representan huevos, bolas de nieve y perlas. El punto final requiere un impacto con un bloque. No calcula agua ni impactos contra entidades. |
+| Fullbright | 2 | Brillo de 100 a 1000 % y transición de 0 a 2000 ms. | Usa gamma. Cero aplica el cambio al instante. El modo Night Vision no está disponible. Al cerrar el agente se restaura el brillo anterior si el ajuste sigue bajo su control. |
+| Anti Debuff | 1 | Reducción de la distorsión por náuseas del 10 al 100 %. | No elimina ceguera, lentitud ni efectos de estado. |
+| Mod Overlay | 20 | Orden, entradas del HUD, marca de agua, límite de filas, modo de color, color, fondo, sombra, suavizado, animación, clic para desactivar, activar escala, porcentaje, sufijo, activar filtro, lista oculta, añadir texto, texto, activar color propio y color del texto. | Adaptación de Text GUI. El orden admite predeterminado, alfabético o longitud. La escala va del 50 al 200 %. El color por módulo usa su categoría. El clic para desactivar funciona en el editor del HUD. Arrastra desde el margen izquierdo. |
+| Notifications | 6 | Duración, tamaño de texto, fondo, sombra y colores de texto y borde. | Son ajustes de los avisos locales de MooClient. |
+
+## Límites de esta versión
+
+- **Chams**, **Free Look** y **No Hurt Cam** siguen sin control funcional en MooClient. El HUD externo no recolorea modelos, no controla una cámara independiente ni modifica la animación de daño. En consecuencia, no hay opciones para colores de Chams, activación, perspectiva, posición inicial o sensibilidad de Free Look. Para el último efecto se puede usar Hurt Cam de Lunar.
+- Los filtros de Anti Bot y Friends usan la clasificación local cuando esos módulos están activos. En Player ESP, **friends or listed players only** incluye amigos y nombres de la lista. **listed players only** exige que el nombre aparezca en ella.
+- El HUD solo recibe muestras de elementos visibles. Se excluyen las entidades invisibles, las que están fuera de la pantalla y las ocultas por bloques. Los fondos con densidad variable usan una trama de puntos. La cámara, el balanceo y los shaders pueden desplazar la proyección.
+- Si no aparece ningún marcador, activa Block ESP, cierra el menú y apunta a un bloque cercano en primera persona. La [guía de módulos](MODULES.md#vista-y-hud) explica los avisos. Las pruebas de esta versión usan una partida simulada y una ventana de dibujo en memoria. Falta confirmar el resultado en una partida real de Lunar.

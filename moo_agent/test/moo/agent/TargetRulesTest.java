@@ -72,14 +72,18 @@ public final class TargetRulesTest {
         target.team = "Blue";
         target.ticksExisted = 19;
         check(!rules.eligible(local, target), "newly spawned");
+        check(rules.hudFlags(target) == 1, "age flag");
         target.ticksExisted = 20;
         check(rules.eligible(local, target), "age boundary with team filter off");
+        check(rules.hudFlags(target) == 0, "not a bot");
         target.id = null;
         check(!rules.eligible(local, target), "missing UUID");
         target.id = new UUID(0, 0);
         check(!rules.eligible(local, target), "empty UUID");
+        check(rules.hudFlags(target) == 1, "invalid UUID flag");
         rules.tick(world, local, options, null, 0);
         check(rules.eligible(local, target), "disabled");
+        check(rules.hudFlags(target) < 0, "no metadata when disabled");
     }
 
     private void pick(Object player, boolean down) {
@@ -104,6 +108,11 @@ public final class TargetRulesTest {
         pick(target, true);
         pick(target, true);
         check(!rules.eligible(local, target), "held press toggles just once");
+        check(rules.hudFlags(target) == 2, "friend flag");
+        target.ticksExisted = 1;
+        rules.tick(world, local, options, target, TargetRules.FRIENDS | TargetRules.ANTI_BOT);
+        check(rules.hudFlags(target) == 3, "combined flags");
+        target.ticksExisted = 20;
         check("Friend added".equals(rules.pollNotice()) && rules.pollNotice().isEmpty(), "single notice");
         Remote replacement = new Remote();
         check(rules.eligible(local, replacement), "another player");

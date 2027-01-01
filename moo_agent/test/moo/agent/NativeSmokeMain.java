@@ -19,7 +19,8 @@ public final class NativeSmokeMain {
         try {
             byte[] hud = (System.currentTimeMillis() + "\nping,0,0,0,0,123\n")
                     .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-            if (MooNative.publishHud(context, hud) != 0 || MooNative.publishHud(context, new byte[4097]) >= 0
+            if (MooNative.publishHud(context, hud) != 0 || MooNative.publishHud(context, new byte[16384]) != 0
+                    || MooNative.publishHud(context, new byte[16385]) >= 0
                     || MooNative.publishHud(0L, hud) >= 0 || MooNative.publishHud(context, new byte[0]) != 0) {
                 throw new AssertionError("HUD publication or frame validation failed");
             }

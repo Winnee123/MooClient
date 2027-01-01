@@ -87,7 +87,7 @@ pub enum Motor {
     Puente,
 }
 
-/// Índices de los protocolos 4 y 5 compartidos con el agente. El HUD solo permite
+/// Índices compartidos con el agente desde el protocolo 4. El HUD solo permite
 /// activar funciones cuyo adaptador está disponible en esta instancia.
 pub const EXTENSIONES: &[&str] = &[
     "fullbright",    // 0
@@ -340,7 +340,7 @@ pub static MODULOS: [Modulo; 69] = [
     Modulo {
         id: "chest_esp",
         nombre: "chest esp",
-        descripcion: "marks visible standard chests in first person.",
+        descripcion: "marks visible containers. choose their types and colors below.",
         categoria: Categoria::Visual,
     },
     Modulo {
@@ -351,14 +351,14 @@ pub static MODULOS: [Modulo; 69] = [
     },
     Modulo {
         id: "gui",
-        nombre: "gui",
-        descripcion: "graphical interface for the cheat.",
+        nombre: "gui · keystrokes",
+        descripcion: "customize the key display here. left-click GUI in Visuals to edit the HUD.",
         categoria: Categoria::Visual,
     },
     Modulo {
         id: "indicators",
         nombre: "indicators",
-        descripcion: "points to incoming projectiles.",
+        descripcion: "filters visible projectiles by type and estimated approach.",
         categoria: Categoria::Visual,
     },
     Modulo {
@@ -376,7 +376,7 @@ pub static MODULOS: [Modulo; 69] = [
     Modulo {
         id: "name_tags",
         nombre: "name tags",
-        descripcion: "makes player name tags easier to see.",
+        descripcion: "customizes visible labels, health and equipment when available.",
         categoria: Categoria::Visual,
     },
     Modulo {
@@ -400,7 +400,7 @@ pub static MODULOS: [Modulo; 69] = [
     Modulo {
         id: "pointers",
         nombre: "pointers",
-        descripcion: "places a dot below visible players.",
+        descripcion: "places an arrow or dot below visible players.",
         categoria: Categoria::Visual,
     },
     Modulo {

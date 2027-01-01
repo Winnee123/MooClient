@@ -90,12 +90,12 @@ fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> 
     };
     let features = match (protocol, movement) {
         (Some("2"), None) if modules.is_none() => Features::default(),
-        (Some(version @ ("3" | "4" | "5")), Some(flags @ 0..=3))
+        (Some(version @ ("3" | "4" | "5" | "6")), Some(flags @ 0..=3))
             if (version != "3") == modules.is_some() =>
         {
             Features {
                 modules,
-                visual_status: version == "5",
+                visual_status: version == "6",
                 silent: true,
                 sprint: flags & 1 != 0,
                 no_jump_delay: flags & 2 != 0,
@@ -364,7 +364,10 @@ mod tests {
             assert!(capabilities(&bad, 1234, 10001).is_none());
         }
         let v5 = v4.replace("protocol=4", "protocol=5");
-        assert!(capabilities(&v5, 1234, 10001).unwrap().visual_status);
+        let v6 = v5.replace("protocol=5", "protocol=6");
+        assert!(capabilities(&v6, 1234, 10001).unwrap().visual_status);
+        assert!(!capabilities(&v5, 1234, 10001).unwrap().visual_status);
+        assert!(capabilities(&v6.replace("modules=67108865\n", ""), 1234, 10001).is_none());
         assert!(!capabilities(&v4, 1234, 10001).unwrap().visual_status);
         assert!(capabilities(&v5.replace("modules=67108865\n", ""), 1234, 10001).is_none());
         let paused = v3.replace("state=ready", "state=paused");

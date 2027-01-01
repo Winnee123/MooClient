@@ -53,7 +53,7 @@ fn java_hud_ipc() {
             && screen.frame.contains("ping,0,0,0,0,76\n")
             && screen
                 .frame
-                .contains("player,5000,5000,500,1000,Sample,100\n")
+                .contains("player,5000,5000,500,1000,Sample,100,14|20|||||\n")
         {
             received = crate::tests::verificar_marcadores_reales(std::mem::take(&mut screen));
         }

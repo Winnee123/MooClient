@@ -46,7 +46,7 @@ pub extern "system" fn Java_moo_MooNative_publishHud(
     frame: JByteArray<'_>,
 ) -> jint {
     catch_unwind(|| {
-        if !matches!(env.get_array_length(&frame), Ok(0..=4096)) {
+        if !matches!(env.get_array_length(&frame), Ok(0..=16384)) {
             return INVALID_INPUT;
         }
         let Ok(bytes) = env.convert_byte_array(&frame) else {

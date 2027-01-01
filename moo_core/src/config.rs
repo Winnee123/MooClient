@@ -308,7 +308,7 @@ fn leer_entero(texto: &str, clave: &str) -> Option<i32> {
 impl Config {
     pub fn parsear(texto: &str) -> Self {
         let mut cfg = Self::default();
-        cfg.visuales.cargar(|key| leer_entero(texto, key));
+        cfg.visuales.cargar(texto, |key| leer_entero(texto, key));
         if let Some(v) = leer_bool(texto, "watermark") {
             cfg.watermark = v;
         }

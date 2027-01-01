@@ -1,15 +1,23 @@
 //! HUD movible: Watermark, ArrayList y Keystrokes.
 
 use crate::{
-    config::{Config, Posicion},
+    config::{Config, CpsAutoClicker, Posicion, PALETA},
     grafico::{
         contorno, crear_fuente, escribir, mezclar_ref, pintar_circulo, pintar_relleno, rgb, tema,
-        Caja, Tema,
+        tema_panel, Caja, Tema,
     },
-    modules::MODULOS,
+    modules::{Categoria, MODULOS},
+};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Graphics::Gdi::{DT_CENTER, DT_LEFT, DT_RIGHT, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT},
+    Graphics::Gdi::{
+        CreateFontW, DeleteObject, DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT,
+        FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, NONANTIALIASED_QUALITY,
+    },
     UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, VK_A, VK_D, VK_LBUTTON, VK_RBUTTON, VK_S, VK_SPACE, VK_W,
     },
@@ -59,42 +67,173 @@ pub struct HudLayout {
     pub keystrokes: Caja,
     pub debug: Caja,
     pub aviso: Caja,
-    pub items: Vec<String>,
+    items: Vec<Fila>,
 }
 
-/// Solo elementos del HUD y módulos activos.
-pub fn elementos_arraylist(cfg: &Config) -> Vec<String> {
-    let mut items = Vec::new();
-    let incluir = cfg.visuales.on("mod_overlay", "hud");
-    if incluir && cfg.watermark {
-        items.push("watermark".to_string());
+const LISTA: &str = "mod_overlay";
+const AVISOS: &str = "notifications";
+const TECLAS: &str = "gui";
+
+// Windows interpreta el magenta exacto como transparencia en esta ventana.
+fn color_visible(color: u32) -> u32 {
+    if color == rgb(255, 0, 255) {
+        rgb(254, 0, 255)
+    } else {
+        color
     }
-    if incluir && cfg.keystrokes {
-        items.push("keystrokes".to_string());
+}
+
+struct Fila {
+    id: &'static str,
+    texto: String,
+    color: u32,
+}
+
+fn detalle(cfg: &Config, id: &str) -> String {
+    match id {
+        "auto_clicker" if cfg.auto_clicker_cps_modo == CpsAutoClicker::Range => format!(
+            "{}–{} cps",
+            cfg.auto_clicker_min_cps, cfg.auto_clicker_max_cps
+        ),
+        "auto_clicker" => format!("{} cps", cfg.auto_clicker_cps),
+        "aim_assist" => cfg.aim_modo.clave().to_owned(),
+        "jump_reset" => format!("{}%", cfg.jump_reset_chance_pct),
+        "fullbright" => format!("{}%", cfg.visuales.get(id, "brightness")),
+        AVISOS => format!("{} s", cfg.visuales.get(id, "duration")),
+        _ => "on".to_owned(),
+    }
+}
+
+fn filas(cfg: &Config, previa: bool) -> Vec<Fila> {
+    let mut items = Vec::new();
+    let v = &cfg.visuales;
+    let ocultos = if v.on(LISTA, "hide") {
+        v.texto(LISTA, "hidden")
+    } else {
+        ""
+    };
+    let sufijo = v.get(LISTA, "suffix");
+    let base = cfg.acento.colorref();
+    let modo = v.get(LISTA, "color_mode");
+    let color = if modo == 1 {
+        tema_panel().acento
+    } else {
+        v.color(LISTA, base)
+    };
+    let mut agregar = |id: &'static str, nombre: &str, categoria: Categoria| {
+        if ocultos
+            .split(',')
+            .map(str::trim)
+            .any(|s| s.eq_ignore_ascii_case(nombre) || s.eq_ignore_ascii_case(id))
+        {
+            return;
+        }
+        let texto = match sufijo {
+            1 => format!("{nombre} · {}", categoria.nombre()),
+            2 => format!("{nombre} · {} · {}", categoria.nombre(), detalle(cfg, id)),
+            _ => nombre.to_owned(),
+        };
+        let color = if modo == 2 {
+            PALETA[categoria.indice()].0.colorref()
+        } else {
+            color
+        };
+        items.push(Fila { id, texto, color });
+    };
+    if v.on(LISTA, "hud") && cfg.watermark {
+        agregar("watermark", "watermark", Categoria::Hud);
+    }
+    if v.on(LISTA, "hud") && !previa && cfg.keystrokes {
+        agregar("keystrokes", "keystrokes", Categoria::Hud);
     }
     for (i, modulo) in MODULOS.iter().enumerate() {
-        if modulo.id != "mod_overlay" && cfg.modulo_activo(i) {
-            items.push(modulo.nombre.to_string());
+        let incluir = if previa {
+            matches!(modulo.id, "player_esp" | "fullbright" | "auto_clicker")
+        } else {
+            modulo.id != LISTA && cfg.modulo_activo(i)
+        };
+        if incluir {
+            agregar(modulo.id, modulo.nombre, modulo.categoria);
         }
     }
-    if cfg.visuales.on("mod_overlay", "order") {
-        items.sort_unstable();
+    match v.get(LISTA, "order") {
+        1 => items.sort_by(|a, b| a.texto.cmp(&b.texto)),
+        2 => items.sort_by_cached_key(|item| std::cmp::Reverse(item.texto.chars().count())),
+        _ => {}
     }
-    items.truncate(cfg.visuales.get("mod_overlay", "limit") as usize);
+    let texto = v.texto(LISTA, "text").trim();
+    if v.on(LISTA, "custom") && !texto.is_empty() {
+        items.insert(
+            0,
+            Fila {
+                id: "custom",
+                texto: texto.to_owned(),
+                color: if v.on(LISTA, "set_custom_color") {
+                    v.color_for(LISTA, "custom_color", base)
+                } else if modo == 2 {
+                    PALETA[Categoria::Hud.indice()].0.colorref()
+                } else {
+                    color
+                },
+            },
+        );
+    }
+    items.truncate(v.get(LISTA, "limit") as usize);
     items
 }
 
-fn filas_arraylist_visibles(cfg: &Config, h: i32) -> usize {
-    let total = elementos_arraylist(cfg).len();
-    let paso = ALTO_ITEM_ARRAYLIST + SEPARACION_ARRAYLIST;
-    let maximas = ((h - 20).max(paso) / paso) as usize;
-    total.min(maximas.max(1))
+#[cfg(test)]
+fn elementos_arraylist(cfg: &Config) -> Vec<String> {
+    filas(cfg, false).into_iter().map(|f| f.texto).collect()
 }
 
-fn alto_arraylist(cfg: &Config, h: i32) -> i32 {
-    // El editor necesita un área de arrastre incluso con la lista vacía.
-    let filas = filas_arraylist_visibles(cfg, h).max(1) as i32;
-    filas * (ALTO_ITEM_ARRAYLIST + SEPARACION_ARRAYLIST) - SEPARACION_ARRAYLIST
+struct Medidas {
+    ancho: i32,
+    alto: i32,
+    paso: i32,
+}
+
+impl Medidas {
+    fn lista(cfg: &Config) -> Self {
+        let v = &cfg.visuales;
+        let escala = if v.on(LISTA, "rescale") {
+            v.get(LISTA, "scale").clamp(50, 200) as i32
+        } else {
+            100
+        };
+        let px = |n: i32| (n * escala + 50) / 100;
+        let extra = match v.get(LISTA, "suffix") {
+            1 => 48,
+            2 => 100,
+            _ => 0,
+        };
+        let alto = px(ALTO_ITEM_ARRAYLIST).max(15);
+        Self {
+            ancho: px(ANCHO_ARRAYLIST + extra),
+            alto,
+            paso: alto + px(SEPARACION_ARRAYLIST),
+        }
+    }
+
+    fn ajustar(&self, items: &mut Vec<Fila>, disponible: i32) -> i32 {
+        let max = 1 + (disponible - self.alto).max(0) / self.paso;
+        items.truncate(max as usize);
+        // El editor conserva el área de arrastre cuando se ocultan todas las filas.
+        self.alto + items.len().saturating_sub(1) as i32 * self.paso
+    }
+}
+
+fn medidas_aviso(cfg: &Config) -> (i32, i32) {
+    let px = cfg.visuales.get(AVISOS, "size").clamp(11, 20) as i32;
+    ((248 * px + 7) / 14, px + 20)
+}
+
+fn alto_teclas(cfg: &Config) -> i32 {
+    if cfg.visuales.on(TECLAS, "space") {
+        ALTO_KEYSTROKES
+    } else {
+        ALTO_KEYSTROKES - 24
+    }
 }
 
 fn caja_elemento(
@@ -113,6 +252,8 @@ fn caja_elemento(
     } else {
         (defecto_x, defecto_y)
     };
+    let ancho = ancho.min(w.max(0));
+    let alto = alto.min(h.max(0));
     let x = x.clamp(0, (w - ancho).max(0));
     let y = y.clamp(0, (h - alto).max(0));
     Caja::nueva(x, y, x + ancho, y + alto)
@@ -129,28 +270,31 @@ pub fn layout_hud(w: i32, h: i32, cfg: &Config) -> HudLayout {
         MARGEN,
         MARGEN,
     );
+    let medidas = Medidas::lista(cfg);
+    let mut items = filas(cfg, false);
+    let alto = medidas.ajustar(&mut items, h - 2 * MARGEN);
     let arraylist = caja_elemento(
         cfg,
         ElementoHud::ArrayList,
         w,
         h,
-        ANCHO_ARRAYLIST,
-        alto_arraylist(cfg, h),
-        w - MARGEN - ANCHO_ARRAYLIST,
+        medidas.ancho,
+        alto,
+        w - MARGEN - medidas.ancho,
         MARGEN,
     );
+    let alto_teclas = alto_teclas(cfg);
     let keystrokes = caja_elemento(
         cfg,
         ElementoHud::Keystrokes,
         w,
         h,
         ANCHO_KEYSTROKES,
-        ALTO_KEYSTROKES,
+        alto_teclas,
         MARGEN,
-        h - MARGEN - ALTO_KEYSTROKES,
+        h - MARGEN - alto_teclas,
     );
-    let mut items = elementos_arraylist(cfg);
-    items.truncate(filas_arraylist_visibles(cfg, h));
+    let (aviso_w, aviso_h) = medidas_aviso(cfg);
     HudLayout {
         watermark,
         arraylist,
@@ -170,10 +314,10 @@ pub fn layout_hud(w: i32, h: i32, cfg: &Config) -> HudLayout {
             ElementoHud::Notifications,
             w,
             h,
-            248,
-            34,
-            w - 248 - MARGEN,
-            h - 34 - MARGEN,
+            aviso_w,
+            aviso_h,
+            w - aviso_w - MARGEN,
+            h - aviso_h - MARGEN,
         ),
         items,
     }
@@ -193,13 +337,8 @@ pub fn caja_elemento_hud(elemento: ElementoHud, w: i32, h: i32, cfg: &Config) ->
 
 /// Mueve un elemento del HUD manteniéndolo dentro de la pantalla.
 pub fn mover_hud(cfg: &mut Config, elemento: ElementoHud, x: i32, y: i32, w: i32, h: i32) -> bool {
-    let (ancho, alto) = match elemento {
-        ElementoHud::Watermark => (ANCHO_WATERMARK, ALTO_WATERMARK),
-        ElementoHud::ArrayList => (ANCHO_ARRAYLIST, alto_arraylist(cfg, h)),
-        ElementoHud::Keystrokes => (ANCHO_KEYSTROKES, ALTO_KEYSTROKES),
-        ElementoHud::Debug => (168, 30),
-        ElementoHud::Notifications => (248, 34),
-    };
+    let caja = caja_elemento_hud(elemento, w, h, cfg);
+    let (ancho, alto) = (caja.ancho(), caja.alto());
     let x = x.clamp(0, (w - ancho).max(0));
     let y = y.clamp(0, (h - alto).max(0));
     let indice = elemento.indice();
@@ -211,9 +350,32 @@ pub fn mover_hud(cfg: &mut Config, elemento: ElementoHud, x: i32, y: i32, w: i32
     true
 }
 
+/// La franja izquierda queda disponible para arrastrar la lista en el editor.
+pub fn modulo_bajo_cursor(w: i32, h: i32, cfg: &Config, x: i32, y: i32) -> Option<usize> {
+    if !cfg.arraylist || !cfg.visuales.on(LISTA, "click") {
+        return None;
+    }
+    let layout = layout_hud(w, h, cfg);
+    let c = layout.arraylist;
+    let m = Medidas::lista(cfg);
+    if elemento_bajo_cursor(&layout, cfg, x, y) != Some(ElementoHud::ArrayList)
+        || c.ancho() < m.alto + 16
+        || c.alto() < m.alto
+        || x < c.l + m.alto
+        || (y - c.t) % m.paso >= m.alto
+    {
+        return None;
+    }
+    let fila = layout.items.get(((y - c.t) / m.paso) as usize)?;
+    crate::modules::indice_por_id(fila.id)
+}
+
 /// Devuelve el elemento del HUD bajo el cursor (solo elementos activos).
 pub fn hud_bajo_cursor(w: i32, h: i32, cfg: &Config, x: i32, y: i32) -> Option<ElementoHud> {
-    let layout = layout_hud(w, h, cfg);
+    elemento_bajo_cursor(&layout_hud(w, h, cfg), cfg, x, y)
+}
+
+fn elemento_bajo_cursor(layout: &HudLayout, cfg: &Config, x: i32, y: i32) -> Option<ElementoHud> {
     if cfg.activo("notifications") && layout.aviso.contiene(x, y) {
         return Some(ElementoHud::Notifications);
     }
@@ -293,105 +455,320 @@ unsafe fn dibujar_watermark(hdc: HDC, caja: Caja, tema: &Tema, fuentes: &Fuentes
     }
 }
 
+struct Fuente(HFONT);
+
+impl Drop for Fuente {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteObject(self.0);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Entradas {
+    inicios: BTreeMap<&'static str, Instant>,
+    pendiente: bool,
+}
+
+const DURACION: Duration = Duration::from_millis(170);
+
+impl Entradas {
+    fn actualizar(&mut self, filas: &[Fila], ahora: Instant) {
+        self.inicios
+            .retain(|id, _| filas.iter().any(|f| f.id == *id));
+        for f in filas {
+            self.inicios.entry(f.id).or_insert(ahora);
+        }
+        self.pendiente = self
+            .inicios
+            .values()
+            .any(|&t| ahora.saturating_duration_since(t) < DURACION);
+    }
+
+    fn margen(&self, id: &str, ahora: Instant, ancho: i32) -> i32 {
+        let Some(&desde) = self.inicios.get(id) else {
+            return 0;
+        };
+        let t = ahora.saturating_duration_since(desde).as_secs_f32() / DURACION.as_secs_f32();
+        ((1.0 - t.min(1.0)).powi(3) * (ancho / 6) as f32).round() as i32
+    }
+}
+
+thread_local! {
+    static FUENTES: RefCell<BTreeMap<(i32, bool), Fuente>> = RefCell::new(BTreeMap::new());
+    static ENTRADAS: RefCell<Entradas> = RefCell::new(Entradas::default());
+}
+
+/// El último repintado deja la fila en su posición exacta.
+pub fn animando() -> bool {
+    ENTRADAS.with(|e| e.borrow().pendiente)
+}
+
+fn fuente(px: i32, suave: bool) -> HFONT {
+    if suave && px == 12 {
+        return fuentes_hud().chico;
+    }
+    FUENTES.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry((px, suave))
+            .or_insert_with(|| unsafe {
+                Fuente(if suave {
+                    crear_fuente(px, FW_NORMAL, "Segoe UI")
+                } else {
+                    CreateFontW(
+                        -px,
+                        0,
+                        0,
+                        0,
+                        FW_NORMAL as i32,
+                        0,
+                        0,
+                        0,
+                        u32::from(DEFAULT_CHARSET),
+                        0,
+                        0,
+                        u32::from(NONANTIALIASED_QUALITY),
+                        0,
+                        windows_sys::core::w!("Segoe UI"),
+                    )
+                })
+            })
+            .0
+    })
+}
+
+unsafe fn rotulo(
+    hdc: HDC,
+    caja: Caja,
+    label: &str,
+    fuente: HFONT,
+    color: u32,
+    sombra: bool,
+    formato: u32,
+) {
+    if caja.ancho() < 1 || caja.alto() < 1 {
+        return;
+    }
+    if sombra {
+        let fondo = Caja::nueva(caja.l + 1, caja.t + 1, caja.r + 1, caja.b + 1);
+        escribir(
+            hdc,
+            label,
+            fondo,
+            fuente,
+            rgb(8, 8, 10),
+            formato | DT_END_ELLIPSIS,
+        );
+    }
+    escribir(hdc, label, caja, fuente, color, formato | DT_END_ELLIPSIS);
+}
+
 unsafe fn dibujar_arraylist(
     hdc: HDC,
     caja: Caja,
-    items: &[String],
-    tema: &Tema,
-    fuentes: &FuentesHud,
+    items: &[Fila],
+    cfg: &Config,
+    animacion: Option<(&Entradas, Instant)>,
 ) {
-    let paso = ALTO_ITEM_ARRAYLIST + SEPARACION_ARRAYLIST;
-    for (i, item) in items.iter().enumerate() {
-        let y = caja.t + i as i32 * paso;
-        let fila = Caja::nueva(caja.l, y, caja.r, y + ALTO_ITEM_ARRAYLIST);
-        unsafe {
-            pintar_relleno(hdc, fila, 8, tema.fondo, tema.borde_suave, 1);
-            pintar_circulo(hdc, fila.l + 12, fila.t + 12, 3, tema.acento, tema.acento);
-            let linea = Caja::nueva(fila.r - 3, fila.t + 5, fila.r - 1, fila.b - 5);
-            pintar_relleno(hdc, linea, 1, tema.acento, tema.acento, 1);
-            escribir(
-                hdc,
-                item,
-                Caja::nueva(fila.l + 23, fila.t, fila.r - 10, fila.b),
-                fuentes.chico,
-                tema.texto,
-                DT_RIGHT,
-            );
-        }
+    let m = Medidas::lista(cfg);
+    if caja.ancho() < m.alto + 16 || caja.alto() < m.alto || items.is_empty() {
+        return;
     }
+    let tema = tema(cfg.acento);
+    let fondo = cfg.visuales.on(LISTA, "background");
+    let sombra = cfg.visuales.on(LISTA, "shadow");
+    let tipo = fuente((m.alto / 2).max(9), cfg.visuales.on(LISTA, "smooth"));
+    for (i, item) in items.iter().enumerate() {
+        let y = caja.t + i as i32 * m.paso;
+        if y + m.alto > caja.b {
+            break;
+        }
+        let margen = animacion.map_or(0, |(a, ahora)| a.margen(item.id, ahora, caja.ancho()));
+        let fila = Caja::nueva(caja.l, y, caja.r - margen, y + m.alto);
+        let color = color_visible(item.color);
+        if fondo {
+            pintar_relleno(hdc, fila, m.alto / 3, tema.fondo, tema.borde_suave, 1);
+        }
+        pintar_circulo(
+            hdc,
+            fila.l + m.alto / 2,
+            fila.t + m.alto / 2,
+            m.alto / 8,
+            color,
+            color,
+        );
+        let linea = Caja::nueva(fila.r - 3, fila.t + 5, fila.r - 1, fila.b - 5);
+        pintar_relleno(hdc, linea, 1, color, color, 1);
+        let texto = Caja::nueva(fila.l + m.alto - 1, fila.t, fila.r - 10, fila.b);
+        rotulo(hdc, texto, &item.texto, tipo, color, sombra, DT_RIGHT);
+    }
+}
+
+pub unsafe fn notificacion(hdc: HDC, caja: Caja, label: &str, cfg: &Config) {
+    if caja.ancho() < 12 || caja.alto() < 12 {
+        return;
+    }
+    let tema = tema(cfg.acento);
+    let v = &cfg.visuales;
+    let color = color_visible(v.color(AVISOS, tema.acento));
+    let borde = color_visible(v.color_for(AVISOS, "accent", tema.acento));
+    let tipo = fuente(v.get(AVISOS, "size").clamp(11, 20) as i32, true);
+    if v.on(AVISOS, "background") {
+        pintar_relleno(hdc, caja, 8, tema.fondo2, borde, 1);
+    }
+    let texto = Caja::nueva(caja.l + 5, caja.t + 1, caja.r - 5, caja.b - 1);
+    rotulo(
+        hdc,
+        texto,
+        label,
+        tipo,
+        color,
+        v.on(AVISOS, "shadow"),
+        DT_CENTER,
+    );
+}
+
+fn luminancia(color: u32) -> f32 {
+    let canal = |shift: u32| {
+        let n = ((color >> shift) & 255) as f32 / 255.0;
+        if n <= 0.04045 {
+            n / 12.92
+        } else {
+            ((n + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * canal(0) + 0.7152 * canal(8) + 0.0722 * canal(16)
+}
+
+fn colores_teclas(cfg: &Config) -> [(u32, u32, u32); 2] {
+    let t = tema(cfg.acento);
+    let texto = color_visible(cfg.visuales.color(TECLAS, t.acento));
+    let pulsado = color_visible(cfg.visuales.color_for(TECLAS, "pressed_color", t.acento));
+    let contraste = |c| {
+        if luminancia(c) > 0.179 {
+            rgb(0, 0, 0)
+        } else {
+            rgb(255, 255, 255)
+        }
+    };
+    // Conserva el color elegido, ajustando solo el otro lado del contraste.
+    let fondo = if luminancia(texto) + 0.05 >= 4.5 * (luminancia(t.fondo2) + 0.05) {
+        t.fondo2
+    } else {
+        contraste(texto)
+    };
+    let tinta = contraste(pulsado);
+    [
+        (fondo, t.borde_suave, texto),
+        (pulsado, mezclar_ref(pulsado, tinta, 90), tinta),
+    ]
+}
+
+unsafe fn icono_raton(hdc: HDC, c: Caja, derecho: bool, fondo: u32, tinta: u32) {
+    let x = c.l + 6;
+    let y = c.t + 1;
+    pintar_relleno(hdc, Caja::nueva(x, y, x + 10, y + 12), 4, fondo, tinta, 1);
+    let lado = x + if derecho { 6 } else { 2 };
+    pintar_relleno(
+        hdc,
+        Caja::nueva(lado, y + 2, lado + 2, y + 6),
+        1,
+        tinta,
+        tinta,
+        1,
+    );
+    pintar_relleno(
+        hdc,
+        Caja::nueva(x + 1, y + 6, x + 9, y + 7),
+        0,
+        tinta,
+        tinta,
+        1,
+    );
 }
 
 unsafe fn dibujar_keystrokes(
     hdc: HDC,
     caja: Caja,
-    tema: &Tema,
-    fuentes: &FuentesHud,
+    cfg: &Config,
     cps: [usize; 2],
+    pulsadas: [bool; 7],
 ) {
-    let dibujar = |tecla: Caja, etiqueta: &str, pulsada: bool| unsafe {
-        let (fondo, borde, color) = if pulsada {
-            (rgb(234, 157, 181), rgb(249, 224, 231), rgb(35, 37, 34))
-        } else {
-            (tema.fondo2, tema.borde_suave, tema.texto)
-        };
-        pintar_relleno(hdc, tecla, 6, fondo, borde, 1);
-        escribir(hdc, etiqueta, tecla, fuentes.mini, color, DT_CENTER);
-    };
-    let k = 34;
+    let v = &cfg.visuales;
+    let espacio = v.on(TECLAS, "space");
     let g = 4;
-    let x0 = caja.l;
-    let y0 = caja.t;
-    let w_pulsada = tecla_pulsada(VK_W);
-    let a_pulsada = tecla_pulsada(VK_A);
-    let s_pulsada = tecla_pulsada(VK_S);
-    let d_pulsada = tecla_pulsada(VK_D);
-    let espacio_pulsado = tecla_pulsada(VK_SPACE);
-    let clic_izq = tecla_pulsada(VK_LBUTTON);
-    let clic_der = tecla_pulsada(VK_RBUTTON);
-    dibujar(
-        Caja::nueva(x0 + k + g, y0, x0 + 2 * k + g, y0 + k),
-        "w",
-        w_pulsada,
-    );
-    for (i, (letra, activa)) in [("a", a_pulsada), ("s", s_pulsada), ("d", d_pulsada)]
-        .into_iter()
-        .enumerate()
-    {
-        let x = x0 + i as i32 * (k + g);
+    let ancho = (caja.ancho() - 2 * g) / 3;
+    let alto = (caja.alto() - 22 - if espacio { 24 } else { 0 }) / 2;
+    if ancho < 22 || alto < 14 {
+        return;
+    }
+    let colores = colores_teclas(cfg);
+    let mini = fuentes_hud().mini;
+    let dibujar = |i: usize, c: Caja, etiqueta: &str, tipo: HFONT, icono: bool| unsafe {
+        let (fondo, borde, tinta) = colores[pulsadas[i] as usize];
+        pintar_relleno(hdc, c, 6, fondo, borde, 1);
+        let mut texto = c;
+        if icono {
+            icono_raton(hdc, c, i == 6, fondo, tinta);
+            texto.l += 15;
+        }
+        escribir(
+            hdc,
+            etiqueta,
+            texto,
+            tipo,
+            tinta,
+            DT_CENTER | DT_END_ELLIPSIS,
+        );
+    };
+    let (teclas, tipo) = if v.on(TECLAS, "key_style") {
+        (["↑", "←", "↓", "→"], fuente((alto - 2).min(16), true))
+    } else {
+        (["W", "A", "S", "D"], mini)
+    };
+    for (i, letra) in teclas.iter().enumerate() {
+        let columna = if i == 0 { 1 } else { i as i32 - 1 };
+        let x = caja.l + columna * (ancho + g);
+        let y = if i == 0 { caja.t } else { caja.t + alto + g };
         dibujar(
-            Caja::nueva(x, y0 + k + g, x + k, y0 + 2 * k + g),
+            i,
+            Caja::nueva(x, y, x + ancho, y + alto),
             letra,
-            activa,
+            tipo,
+            false,
         );
     }
-    // Ratón: LMB/RMB se muestran compactos en la fila inferior izquierda.
-    let ancho_raton = (ANCHO_KEYSTROKES - g) / 2;
-    let y_raton = y0 + 2 * (k + g);
-    dibujar(
-        Caja::nueva(x0, y_raton, x0 + ancho_raton, y_raton + 14),
-        &format!("l · {}", cps[0]),
-        clic_izq,
-    );
-    dibujar(
-        Caja::nueva(
-            x0 + ancho_raton + g,
-            y_raton,
-            x0 + ANCHO_KEYSTROKES,
-            y_raton + 14,
-        ),
-        &format!("r · {}", cps[1]),
-        clic_der,
-    );
-    dibujar(
-        Caja::nueva(
-            x0,
-            y_raton + 14 + g,
-            x0 + ANCHO_KEYSTROKES,
-            y_raton + 14 + g + 20,
-        ),
-        "space",
-        espacio_pulsado,
-    );
+    let botones = ["LMB", "RMB"];
+    let solo_cps = v.on(TECLAS, "cps_only");
+    let iconos = !solo_cps && v.on(TECLAS, "mouse_style");
+    let ancho = (caja.ancho() - g) / 2;
+    let y = caja.t + 2 * (alto + g);
+    for (i, valor) in cps.iter().enumerate() {
+        let x = caja.l + i as i32 * (ancho + g);
+        let label = if solo_cps || iconos {
+            valor.to_string()
+        } else {
+            format!("{} {valor}", botones[i])
+        };
+        dibujar(
+            5 + i,
+            Caja::nueva(x, y, x + ancho, y + 14),
+            &label,
+            mini,
+            iconos,
+        );
+    }
+    if espacio {
+        dibujar(
+            4,
+            Caja::nueva(caja.l, y + 18, caja.r, y + 38),
+            "space",
+            mini,
+            false,
+        );
+    }
 }
 
 /// Pinta el HUD completo. Si `editable` es true (menú abierto), marca los
@@ -415,13 +792,27 @@ pub unsafe fn pintar_hud(
     if cfg.watermark && se_ve(layout.watermark) {
         unsafe { dibujar_watermark(hdc, layout.watermark, &tema, fuentes) };
     }
-    if cfg.arraylist && se_ve(layout.arraylist) {
-        let mut lista = tema;
-        lista.acento = cfg.visuales.color("mod_overlay", tema.acento);
-        unsafe { dibujar_arraylist(hdc, layout.arraylist, &layout.items, &lista, fuentes) };
-    }
+    let mostrar = cfg.arraylist && se_ve(layout.arraylist);
+    ENTRADAS.with(|estado| {
+        let mut anim = estado.borrow_mut();
+        let ahora = Instant::now();
+        let animar = mostrar && !editable && cfg.visuales.on(LISTA, "animations");
+        anim.actualizar(if animar { &layout.items } else { &[] }, ahora);
+        if mostrar {
+            unsafe {
+                dibujar_arraylist(
+                    hdc,
+                    layout.arraylist,
+                    &layout.items,
+                    cfg,
+                    animar.then_some((&anim, ahora)),
+                )
+            };
+        }
+    });
     if cfg.keystrokes && se_ve(layout.keystrokes) {
-        unsafe { dibujar_keystrokes(hdc, layout.keystrokes, &tema, fuentes, cps) };
+        let teclas = [VK_W, VK_A, VK_S, VK_D, VK_SPACE, VK_LBUTTON, VK_RBUTTON].map(tecla_pulsada);
+        unsafe { dibujar_keystrokes(hdc, layout.keystrokes, cfg, cps, teclas) };
     }
 
     if cfg.activo("debug") && se_ve(layout.debug) {
@@ -432,9 +823,7 @@ pub unsafe fn pintar_hud(
         (editable && panel.is_none() && cfg.activo("notifications")).then_some("notifications")
     }) {
         if se_ve(layout.aviso) {
-            let mut notificacion = tema;
-            notificacion.texto = cfg.visuales.color("notifications", tema.acento);
-            unsafe { etiqueta(hdc, layout.aviso, label, &notificacion) };
+            unsafe { notificacion(hdc, layout.aviso, label, cfg) };
         }
     }
 
@@ -473,36 +862,33 @@ pub unsafe fn pintar_hud(
 }
 
 pub unsafe fn vista_previa(hdc: HDC, c: Caja, cfg: &Config, id: &str) {
-    let mut t = tema(cfg.acento);
-    let centro = (c.t + c.b) / 2;
-    if id == "notifications" {
-        t.texto = cfg.visuales.color(id, t.acento);
-        etiqueta(
+    if c.ancho() < 24 || c.alto() < 20 {
+        return;
+    }
+    let centrar = |ancho: i32, alto: i32| {
+        let w = ancho.min(c.ancho() - 16);
+        let h = alto.min(c.alto() - 8);
+        let x = c.l + (c.ancho() - w) / 2;
+        let y = c.t + (c.alto() - h) / 2;
+        Caja::nueva(x, y, x + w, y + h)
+    };
+    if id == TECLAS {
+        let caja = centrar(ANCHO_KEYSTROKES, alto_teclas(cfg));
+        dibujar_keystrokes(
             hdc,
-            Caja::nueva(c.l + 8, centro - 17, c.r - 8, centro + 17),
-            "fullbright · enabled",
-            &t,
+            caja,
+            cfg,
+            [12, 3],
+            [true, false, false, true, true, true, false],
         );
+    } else if id == AVISOS {
+        let (w, h) = medidas_aviso(cfg);
+        notificacion(hdc, centrar(w, h), "fullbright · enabled", cfg);
     } else {
-        t.acento = cfg.visuales.color(id, t.acento);
-        let mut rows = if cfg.visuales.on(id, "hud") {
-            vec!["watermark".to_string()]
-        } else {
-            Vec::new()
-        };
-        rows.extend(["player esp".to_owned(), "fullbright".to_owned()]);
-        if cfg.visuales.on(id, "order") {
-            rows.sort_unstable();
-        }
-        rows.truncate(cfg.visuales.get(id, "limit") as usize);
-        let y = centro - rows.len() as i32 * 13;
-        dibujar_arraylist(
-            hdc,
-            Caja::nueva(c.l + 14, y, c.r - 14, c.b),
-            &rows,
-            &t,
-            fuentes_hud(),
-        );
+        let m = Medidas::lista(cfg);
+        let mut items = filas(cfg, true);
+        let alto = m.ajustar(&mut items, c.alto() - 8);
+        dibujar_arraylist(hdc, centrar(m.ancho, alto), &items, cfg, None);
     }
 }
 
@@ -522,6 +908,247 @@ pub unsafe fn etiqueta(hdc: HDC, caja: Caja, label: &str, tema: &Tema) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ajustar(cfg: &mut Config, id: &'static str, clave: &str, valor: u32) {
+        let op = crate::visuales::opciones(id)
+            .iter()
+            .find(|op| op.clave == clave)
+            .unwrap();
+        cfg.visuales.set(id, *op, valor);
+    }
+
+    #[test]
+    fn la_lista_filtra_antes_de_ordenar_y_limitar() {
+        let mut cfg = Config::default();
+        cfg.alternar_modulo(crate::modules::indice_por_id("auto_clicker").unwrap());
+        cfg.alternar_modulo(crate::modules::indice_por_id("debug").unwrap());
+        ajustar(&mut cfg, LISTA, "order", 2);
+        assert_eq!(
+            elementos_arraylist(&cfg),
+            ["auto clicker", "keystrokes", "watermark", "debug"]
+        );
+        ajustar(&mut cfg, LISTA, "order", 1);
+        assert_eq!(
+            elementos_arraylist(&cfg),
+            ["auto clicker", "debug", "keystrokes", "watermark"]
+        );
+        cfg.visuales
+            .set_texto(LISTA, "hidden", " AUTO_CLICKER , Keystrokes  ,water");
+        ajustar(&mut cfg, LISTA, "hide", 1);
+        assert_eq!(elementos_arraylist(&cfg), ["debug", "watermark"]);
+        cfg.visuales.set_texto(LISTA, "hidden", "auto clicker");
+        ajustar(&mut cfg, LISTA, "custom", 1);
+        ajustar(&mut cfg, LISTA, "limit", 2);
+        cfg.visuales.set_texto(LISTA, "text", "List");
+        assert_eq!(elementos_arraylist(&cfg), ["List", "debug"]);
+        assert!(cfg.activo("auto_clicker"));
+        let previa = filas(&cfg, true);
+        assert_eq!(previa.len(), 2);
+        assert_eq!(previa[0].texto, "List");
+        assert_eq!(previa[1].id, "fullbright");
+    }
+
+    #[test]
+    fn sufijos_y_colores_de_lista_se_comparten_con_la_vista_previa() {
+        let mut cfg = Config::default();
+        cfg.alternar_modulo(crate::modules::indice_por_id("auto_clicker").unwrap());
+        ajustar(&mut cfg, LISTA, "suffix", 1);
+        ajustar(&mut cfg, LISTA, "color", 2);
+        let lista = filas(&cfg, false);
+        assert_eq!(lista[2].texto, "auto clicker · combat");
+        assert_eq!(lista[2].color, PALETA[2].0.colorref());
+        ajustar(&mut cfg, LISTA, "suffix", 2);
+        ajustar(&mut cfg, LISTA, "color_mode", 1);
+        let lista = filas(&cfg, false);
+        assert!(lista[2].texto.ends_with(" cps"));
+        assert_eq!(lista[2].color, tema_panel().acento);
+        ajustar(&mut cfg, LISTA, "color_mode", 2);
+        ajustar(&mut cfg, LISTA, "custom", 1);
+        ajustar(&mut cfg, LISTA, "custom_color", 5);
+        for previa in [true, false] {
+            let lista = filas(&cfg, previa);
+            assert_eq!(lista[0].color, PALETA[5].0.colorref());
+            let clicker = lista.iter().find(|f| f.id == "auto_clicker").unwrap();
+            assert_ne!(lista[1].color, clicker.color);
+        }
+        ajustar(&mut cfg, LISTA, "set_custom_color", 0);
+        let lista = filas(&cfg, false);
+        assert_eq!(lista[0].color, lista[1].color);
+        assert_ne!(color_visible(rgb(255, 0, 255)), rgb(255, 0, 255));
+    }
+
+    #[test]
+    fn clic_respeta_la_escala_el_orden_y_el_espacio_para_arrastrar() {
+        let mut cfg = Config::default();
+        let i = crate::modules::indice_por_id("debug").unwrap();
+        cfg.alternar_modulo(i);
+        ajustar(&mut cfg, LISTA, "order", 1);
+        ajustar(&mut cfg, LISTA, "scale", 150);
+        assert_eq!(Medidas::lista(&cfg).alto, 24);
+        ajustar(&mut cfg, LISTA, "rescale", 1);
+        ajustar(&mut cfg, LISTA, "custom", 1);
+        let m = Medidas::lista(&cfg);
+        assert_eq!(m.alto, 36);
+        let c = layout_hud(800, 480, &cfg).arraylist;
+        let x = c.r - 15;
+        let y = c.t + m.paso + 1;
+        assert_eq!(modulo_bajo_cursor(800, 480, &cfg, x, y), None);
+        ajustar(&mut cfg, LISTA, "click", 1);
+        assert_eq!(modulo_bajo_cursor(800, 480, &cfg, x, y), Some(i));
+        assert_eq!(modulo_bajo_cursor(800, 480, &cfg, c.l + 3, y), None);
+        assert_eq!(modulo_bajo_cursor(800, 480, &cfg, x, c.t + 4), None);
+        assert_eq!(modulo_bajo_cursor(800, 480, &cfg, x, c.t + m.alto), None);
+        assert_eq!(modulo_bajo_cursor(800, 480, &cfg, x, y + m.paso), None);
+        mover_hud(&mut cfg, ElementoHud::Debug, x - 5, y - 5, 800, 480);
+        assert_eq!(modulo_bajo_cursor(800, 480, &cfg, x, y), None);
+    }
+
+    #[test]
+    fn escalar_y_mover_conserva_las_cajas_dentro_de_la_pantalla() {
+        let mut cfg = Config::default();
+        ajustar(&mut cfg, LISTA, "rescale", 1);
+        ajustar(&mut cfg, LISTA, "suffix", 2);
+        for (escala, fuente) in [(50, 11), (200, 20)] {
+            ajustar(&mut cfg, LISTA, "scale", escala);
+            ajustar(&mut cfg, AVISOS, "size", fuente);
+            for (w, h) in [(1280, 720), (320, 108), (91, 30)] {
+                for elemento in [ElementoHud::ArrayList, ElementoHud::Notifications] {
+                    mover_hud(&mut cfg, elemento, 9999, 9999, w, h);
+                    let c = caja_elemento_hud(elemento, w, h, &cfg);
+                    assert_eq!((c.r, c.b), (w, h));
+                    assert!(c.l >= 0 && c.t >= 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn la_animacion_termina_y_no_se_reinicia_al_repintar() {
+        let mut anim = Entradas::default();
+        let items = filas(&Config::default(), false);
+        let inicio = Instant::now();
+        anim.actualizar(&items, inicio);
+        let id = items[0].id;
+        assert!(anim.pendiente);
+        assert!(anim.margen(id, inicio, 180) > anim.margen(id, inicio + DURACION / 2, 180));
+        anim.actualizar(&items, inicio + DURACION);
+        assert!(!anim.pendiente);
+        assert_eq!(anim.margen(id, inicio + DURACION, 180), 0);
+        anim.actualizar(&[], inicio + DURACION);
+        assert!(anim.inicios.is_empty());
+    }
+
+    #[test]
+    fn teclas_conservan_el_anclaje_y_el_contraste_al_cambiar_el_estilo() {
+        let mut cfg = Config::default();
+        let normal = layout_hud(854, 480, &cfg).keystrokes;
+        assert_eq!((normal.ancho(), normal.alto()), (110, 114));
+        ajustar(&mut cfg, TECLAS, "space", 0);
+        let corta = layout_hud(854, 480, &cfg).keystrokes;
+        assert_eq!((corta.l, corta.b, corta.alto()), (normal.l, normal.b, 90));
+        assert_eq!(
+            hud_bajo_cursor(854, 480, &cfg, normal.l + 2, normal.t + 3),
+            None
+        );
+        mover_hud(&mut cfg, ElementoHud::Keystrokes, 9999, 9999, 854, 480);
+        assert_eq!(cfg.pos_keystrokes, Posicion { x: 744, y: 390 });
+        ajustar(&mut cfg, TECLAS, "space", 1);
+        assert_eq!(layout_hud(854, 480, &cfg).keystrokes.b, 480);
+        for i in 0..PALETA.len() as u32 {
+            ajustar(&mut cfg, TECLAS, "color", i);
+            ajustar(&mut cfg, TECLAS, "pressed_color", i);
+            for (fondo, _, tinta) in colores_teclas(&cfg) {
+                let (x, y) = (luminancia(fondo), luminancia(tinta));
+                assert!((x.max(y) + 0.05) / (x.min(y) + 0.05) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn las_vistas_previas_se_actualizan_sin_salir_del_recuadro() {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let (w, h) = (224, 120);
+        let c = Caja::nueva(10, 10, w - 10, h - 10);
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            assert!(!bitmap.is_null());
+            let previo = SelectObject(dc, bitmap);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let pixels = |cfg: &Config, id: &str| {
+                let n = (w * h) as usize;
+                let data = bits.cast::<u32>();
+                data.write_bytes(0, n);
+                vista_previa(dc, c, cfg, id);
+                GdiFlush();
+                let px = std::slice::from_raw_parts(data, n);
+                assert!(px.iter().any(|&v| v != 0));
+                assert!(px
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &v)| v == 0 || c.contiene(i as i32 % w, i as i32 / w)));
+                px.to_vec()
+            };
+            for id in [LISTA, AVISOS] {
+                let mut cfg = Config::default();
+                if id == LISTA {
+                    ajustar(&mut cfg, LISTA, "rescale", 1);
+                    ajustar(&mut cfg, LISTA, "scale", 200);
+                    ajustar(&mut cfg, LISTA, "custom", 1);
+                    cfg.visuales.set_texto(LISTA, "text", &"A".repeat(192));
+                } else {
+                    ajustar(&mut cfg, AVISOS, "size", 20);
+                }
+                let normal = pixels(&cfg, id);
+                ajustar(
+                    &mut cfg,
+                    id,
+                    if id == AVISOS {
+                        "accent"
+                    } else {
+                        "custom_color"
+                    },
+                    4,
+                );
+                let color = pixels(&cfg, id);
+                assert!(normal != color);
+                ajustar(&mut cfg, id, "background", 0);
+                let sin_fondo = pixels(&cfg, id);
+                assert!(sin_fondo != color);
+                ajustar(&mut cfg, id, "shadow", 1);
+                assert!(pixels(&cfg, id) != sin_fondo);
+            }
+            let mut cfg = Config::default();
+            let mut anterior = pixels(&cfg, TECLAS);
+            for (clave, valor) in [
+                ("key_style", 1),
+                ("mouse_style", 1),
+                ("space", 0),
+                ("color", 2),
+                ("pressed_color", 5),
+                ("cps_only", 1),
+            ] {
+                ajustar(&mut cfg, TECLAS, clave, valor);
+                let actual = pixels(&cfg, TECLAS);
+                assert!(anterior != actual, "{clave}");
+                anterior = actual;
+            }
+            ajustar(&mut cfg, TECLAS, "mouse_style", 0);
+            assert!(anterior == pixels(&cfg, TECLAS));
+            SelectObject(dc, previo);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+        }
+    }
 
     #[test]
     fn el_hud_por_defecto_queda_en_las_esquinas() {

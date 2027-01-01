@@ -16,7 +16,7 @@ const AGENT_JAR: &[u8] = &[];
 
 const MAX_STATUS_BYTES: u64 = 4096;
 const HEARTBEAT_MAX_AGE_MS: u64 = 10_000;
-const BRIDGE_PROTOCOL: u32 = 5;
+const BRIDGE_PROTOCOL: u32 = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BridgeState {
@@ -96,8 +96,8 @@ impl BridgeStatus {
                 _ => return None,
             }
         }
-        if matches!(protocol, Some(3..=5)) != movement.is_some()
-            || matches!(protocol, Some(4 | 5)) != modules.is_some()
+        if matches!(protocol, Some(3..=BRIDGE_PROTOCOL)) != movement.is_some()
+            || matches!(protocol, Some(4..=BRIDGE_PROTOCOL)) != modules.is_some()
         {
             return None;
         }
@@ -218,9 +218,9 @@ mod tests {
 
     #[test]
     fn parses_ready_heartbeat_and_rejects_stale_or_incomplete() {
-        let text = format!("protocol=5\nmovement=3\nmodules=65\n{LEGACY}");
+        let text = format!("protocol=6\nmovement=3\nmodules=65\n{LEGACY}");
         let status = BridgeStatus::parse(&text).unwrap();
-        assert_eq!(status.protocol, 5);
+        assert_eq!(status.protocol, BRIDGE_PROTOCOL);
         assert!(!status.outdated(1005, &[42]));
         assert_eq!(status.aim_applied, 2);
         assert!(status.ready_since(900, 1005, &[42]));
@@ -276,7 +276,8 @@ mod tests {
                 .outdated(1005, &[42])
         );
         assert!(BridgeStatus::parse(&format!("protocol=5\nmovement=3\n{LEGACY}")).is_none());
-        let future = BridgeStatus::parse(&format!("protocol=6\n{LEGACY}")).unwrap();
+        assert!(BridgeStatus::parse(&format!("protocol=6\nmovement=3\n{LEGACY}")).is_none());
+        let future = BridgeStatus::parse(&format!("protocol=7\n{LEGACY}")).unwrap();
         assert!(!future.ready_since(900, 1005, &[42]));
         assert!(!future.outdated(1005, &[42]));
     }

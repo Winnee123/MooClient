@@ -16,16 +16,21 @@ public final class AgentSettingsTest {
                 + "\"jump_reset_delay_ms\":100,\"jump_reset_max_wait_ms\":80}", 3);
         check(enabled.aimEnabled && enabled.jumpEnabled, "HUD permissions must be read");
         check(enabled.fullbrightBrightness == 1000 && enabled.antiDebuffReduction == 100, "visual defaults");
+        check(!enabled.trajectoriesGhost && enabled.fullbrightFadeMs == 0, "ghost and fade default off");
+        AgentSettings ghost = AgentSettings.parse("{\"visual_trajectories_ghost\":1,"
+                + "\"visual_fullbright_fade_ms\":850}", 0);
+        check(ghost.trajectoriesGhost && ghost.fullbrightFadeMs == 850, "ghost or fade missing");
         AgentSettings visual = AgentSettings.parse("{\"visual_fullbright_brightness\":375,"
                 + "\"visual_anti_debuff_reduction\":45}", 65L << 4);
         check(visual.fullbrightBrightness == 375 && visual.antiDebuffReduction == 45
                 && visual.modules == 65, "visual configuration");
         AgentSettings low = AgentSettings.parse("{\"visual_fullbright_brightness\":0,"
-                + "\"visual_anti_debuff_reduction\":-1}", 0);
+                + "\"visual_anti_debuff_reduction\":-1,\"visual_fullbright_fade_ms\":-1}", 0);
         AgentSettings high = AgentSettings.parse("{\"visual_fullbright_brightness\":1001,"
-                + "\"visual_anti_debuff_reduction\":300}", 0);
+                + "\"visual_anti_debuff_reduction\":300,\"visual_fullbright_fade_ms\":2500}", 0);
         check(low.fullbrightBrightness == 100 && low.antiDebuffReduction == 10
-                && high.fullbrightBrightness == 1000 && high.antiDebuffReduction == 100,
+                && high.fullbrightBrightness == 1000 && high.antiDebuffReduction == 100
+                && high.fullbrightFadeMs == 2000 && low.fullbrightFadeMs == 0,
                 "visual limits");
         check(enabled.jumpChance == 100 && enabled.jumpAccuracyMin == 100
                 && enabled.jumpAccuracyMax == 100, "defaults must preserve existing timing");

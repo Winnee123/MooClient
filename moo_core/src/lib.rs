@@ -343,6 +343,13 @@ impl App {
         }
     }
     fn alternar(&mut self, esc: bool) {
+        if self.st.edicion.is_some() {
+            if esc {
+                self.st.edicion = None;
+                return;
+            }
+            self.confirmar_edicion();
+        }
         if esc && self.st.editando_hud {
             if volver_al_panel(&mut self.st) {
                 self.guardar();
@@ -383,7 +390,15 @@ impl App {
         let (_, _, w, h) = self.st.geometria;
         movimiento(&mut self.st, w, h, x, y);
     }
+    fn confirmar_edicion(&mut self) {
+        if let Some(edicion) = self.st.edicion.take() {
+            if edicion.confirmar(&mut self.st.config.visuales) {
+                self.guardar();
+            }
+        }
+    }
     fn clic(&mut self, x: i32, y: i32) {
+        self.confirmar_edicion();
         let (_, _, w, h) = self.st.geometria;
         self.st.cursor = (x, y);
         let efecto = clic_abajo(&mut self.st, w, h, x, y);
@@ -428,6 +443,7 @@ impl App {
         }
     }
     fn clic_derecho(&mut self, x: i32, y: i32) -> bool {
+        self.confirmar_edicion();
         let (_, _, w, h) = self.st.geometria;
         self.st.cursor = (x, y);
         alternar_detalles(&mut self.st, w, h, x, y)
@@ -438,6 +454,7 @@ impl App {
         }
     }
     fn rueda(&mut self, delta: i32) {
+        self.confirmar_edicion();
         let (_, _, w, h) = self.st.geometria;
         if rueda(&mut self.st, delta, w, h) {
             self.mover(self.st.cursor.0, self.st.cursor.1);
@@ -620,7 +637,7 @@ impl App {
             pintar = true;
         }
         self.st.teclas = teclas;
-        pintar
+        pintar || hud::animando()
     }
     unsafe fn pintar(&self, hdc: HDC, w: i32, h: i32) {
         let st = &self.st;
@@ -673,7 +690,12 @@ impl App {
                 let lp = panel::layout_panel(w, h);
                 let caja = hud::layout_hud(w, h, &st.config).aviso;
                 if caja.solapa(lp.panel) {
-                    hud::etiqueta(hdc, panel::aviso_temporal(w, h, st.cursor.1), aviso, &tema);
+                    hud::notificacion(
+                        hdc,
+                        panel::aviso_temporal(w, h, st.cursor.1),
+                        aviso,
+                        &st.config,
+                    );
                 }
             }
         }

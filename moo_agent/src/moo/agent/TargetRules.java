@@ -91,14 +91,28 @@ final class TargetRules {
         if (player == null || player == target || !playerType.isInstance(target)) return false;
         try {
             if ((enabled & TEAM) != 0 && (Boolean) sameTeam.invoke(player, target)) return false;
-            if ((enabled & (FRIENDS | ANTI_BOT)) == 0) return true;
-            UUID id = (UUID) uuid.invoke(target);
-            if ((enabled & ANTI_BOT) != 0 && (!valid(id) || ticks.getInt(target) < MIN_TICKS))
-                return false;
-            return (enabled & FRIENDS) == 0 || !friends.contains(id);
+            return filterFlags(target) == 0;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             return false;
         }
+    }
+
+    /** Only two local filter results leave this class. A missing result is omitted. */
+    int hudFlags(Object target) {
+        if ((enabled & (FRIENDS | ANTI_BOT)) == 0 || !playerType.isInstance(target)) return -1;
+        try {
+            return filterFlags(target);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return -1;
+        }
+    }
+
+    private int filterFlags(Object target) throws ReflectiveOperationException {
+        if ((enabled & (FRIENDS | ANTI_BOT)) == 0) return 0;
+        UUID id = (UUID) uuid.invoke(target);
+        boolean bot = (enabled & ANTI_BOT) != 0 && (!valid(id) || ticks.getInt(target) < MIN_TICKS);
+        boolean friend = (enabled & FRIENDS) != 0 && friends.contains(id);
+        return (bot ? 1 : 0) | (friend ? 2 : 0);
     }
 
     boolean weaponAllowed(Object player) {

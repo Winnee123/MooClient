@@ -457,6 +457,22 @@ fn clic_derecho_visual_permite_cambiar_y_guardar_cada_control() {
                 if w == 854 || id == "name_tags" || id == "item_esp" {
                     let pixels = render_gui(&app, &mut imgui);
                     guardar_bmp_gui(&dir.join(format!("settings-{id}-{w}.bmp")), &pixels, w, h);
+                    if w == 854 && matches!(id, "name_tags" | "player_esp" | "gui") {
+                        let original = app.st.config.clone();
+                        app.st.config = Config::parsear(
+                            r#"{
+                            "visual_player_esp_name":1, "visual_player_esp_fill":18,
+                            "visual_player_esp_style":1, "visual_player_esp_health":1,
+                            "visual_name_tags_health":1, "visual_name_tags_equipment":1,
+                            "visual_name_tags_effects":1, "visual_name_tags_display":1,
+                            "visual_gui_mouse_style":1, "visual_gui_key_style":1
+                        }"#,
+                        );
+                        let customized = render_gui(&app, &mut imgui);
+                        assert!(pixels != customized, "{id}");
+                        guardar_bmp_gui(&dir.join(format!("example-{id}.bmp")), &customized, w, h);
+                        app.st.config = original;
+                    }
                 }
             }
             for (n, &op) in ops.iter().enumerate() {
@@ -478,6 +494,31 @@ fn clic_derecho_visual_permite_cambiar_y_guardar_cada_control() {
                 };
                 assert!(mp.area_lista.contiene(x, y), "{id} {} at {w}", op.clave);
                 app.clic(x, y);
+                if matches!(op.tipo, visuales::Control::Texto(..)) {
+                    let edicion = app.st.edicion.as_mut().expect("clicked text field");
+                    edicion.escribir('\u{1}');
+                    for letra in "Alex, 260, día".chars() {
+                        edicion.escribir(letra);
+                    }
+                    if w == 854 {
+                        let pixels = render_gui(&app, &mut imgui);
+                        if let Some(dir) = std::env::var_os("MOO_GUI_PREVIEW").map(PathBuf::from) {
+                            guardar_bmp_gui(
+                                &dir.join(format!("editing-{id}-{}.bmp", op.clave)),
+                                &pixels,
+                                w,
+                                h,
+                            );
+                        }
+                    }
+                    app.confirmar_edicion();
+                    let json = fs::read_to_string(app.dir.join("config.json")).unwrap();
+                    assert_eq!(
+                        Config::parsear(&json).visuales.texto(id, op.clave),
+                        "Alex, 260, día"
+                    );
+                    continue;
+                }
                 if matches!(op.tipo, visuales::Control::Barra(..)) {
                     assert!(app.st.slider.is_some(), "{id} {}", op.clave);
                     app.mover(if target == hi { c.r } else { c.l }, y);
@@ -485,15 +526,31 @@ fn clic_derecho_visual_permite_cambiar_y_guardar_cada_control() {
                 }
                 let json = fs::read_to_string(app.dir.join("config.json")).unwrap();
                 assert_eq!(
-                    Config::parsear(&json).visuales.get(id, op.clave),
+                    op.valor(id, &Config::parsear(&json)),
                     target,
                     "{w} {id} {}",
                     op.clave
                 );
                 assert_eq!(app.st.config.modulo_activo(i), activo);
+                if matches!(op.tipo, visuales::Control::Color) {
+                    let z = op.segmento(fila, crate::config::PALETA.len() as u32);
+                    app.clic((z.l + z.r) / 2, y);
+                    let campo = app.st.edicion.as_mut().unwrap();
+                    for c in "08bAdD".chars() {
+                        campo.escribir(c);
+                    }
+                    app.confirmar_edicion();
+                    let json = fs::read_to_string(app.dir.join("config.json")).unwrap();
+                    let ajustes = Config::parsear(&json).visuales;
+                    assert_eq!(ajustes.color_for(id, op.clave, 0), rgb(8, 186, 221));
+                }
             }
             assert!(app.clic_derecho(base.volver.l + 3, base.volver.t + 4));
             assert_eq!(app.st.scroll, offset);
+            if id == "gui" {
+                app.clic(x, y);
+                assert_eq!(app.st.pestana, Categoria::Hud);
+            }
         }
     }
     modules::actualizar_puente(None);
@@ -884,6 +941,8 @@ pub(crate) fn verificar_marcadores_reales(scene: visible::Screen) -> bool {
     let mut imgui = ImguiRenderer::new().unwrap();
     let mut app = prueba("ipc-live");
     app.st.menu_abierto = false;
+    app.st.config =
+        Config::parsear(r#"{"visual_player_esp_health":1,"visual_name_tags_health":1}"#);
     let empty = render_gui(&app, &mut imgui);
     app.scene = scene;
     let result = render_gui(&app, &mut imgui);
@@ -895,10 +954,18 @@ pub(crate) fn verificar_marcadores_reales(scene: visible::Screen) -> bool {
         let pixel = (y * 854 + x) * 4;
         result[pixel..pixel + 3] != empty[pixel..pixel + 3]
     };
-    (212..269)
-        .filter(|&y| (402..411).any(|x| changed(x, y)))
-        .count()
-        > 25
+    // With a 48 px marker the projected 14/20 HP must fill 34 px.
+    let verde = (216..264)
+        .filter(|&y| {
+            let p = (y * 854 + 401) * 4;
+            changed(401, y) && result[p + 1] > result[p + 2] && result[p + 1] > result[p]
+        })
+        .count();
+    (32..=35).contains(&verde)
+        && (212..269)
+            .filter(|&y| (402..411).any(|x| changed(x, y)))
+            .count()
+            > 25
 }
 
 #[test]

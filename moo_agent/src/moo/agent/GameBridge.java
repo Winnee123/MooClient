@@ -192,7 +192,8 @@ public final class GameBridge {
                 nextWorldMs = nowMs + 45;
                 game.locals.tick(context, nowMs, minecraft, world, player, options, screen, pointed,
                         alive ? config.modules : 0, canMove, attacking, mining, usingItem,
-                        config.fullbrightBrightness, config.antiDebuffReduction);
+                        config.fullbrightBrightness, config.antiDebuffReduction, config.fullbrightFadeMs,
+                        config.trajectoriesGhost);
                 game.movement.tick(player, options, canMove && config.sprintEnabled,
                         canMove && config.noJumpDelayEnabled);
             }
@@ -335,7 +336,7 @@ public final class GameBridge {
             Path part = statusPath.resolveSibling("bridge.status.tmp");
             int movement = game == null ? 0 : bits(game.movement.supportsSprint(),
                     game.movement.supportsNoJumpDelay());
-            Files.write(part, ("protocol=5\nstate=" + state + "\nmovement=" + movement
+            Files.write(part, ("protocol=6\nstate=" + state + "\nmovement=" + movement
                     + "\nmodules=" + modules
                     + "\npid=" + processId + "\nupdated_ms=" + now
                     + "\nworld_ticks=" + worldTicks

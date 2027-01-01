@@ -20,6 +20,8 @@ public final class VisibleHudTest {
         testCamera(hud);
         testDiagnostics(hud);
         testVisibility(hud);
+        testLivingDetails(hud);
+        testFilterFlags();
         testOtherEntities(hud);
         testPath(hud);
         testBlockHits(hud);
@@ -36,8 +38,8 @@ public final class VisibleHudTest {
         mc.theWorld.loadedEntityList.add(other);
         check(mc.frame(hud, 0).isEmpty(), "off");
         check(mc.frame(hud, NAMES).equals("player,5000,5000,500,1000,Player_8,100\n"), "centered and sanitized");
-        check(mc.frame(hud, BOXES).equals("player,5000,5000,500,1000,Player,100\n"), "boxes without names");
-        check(mc.frame(hud, POINTERS).equals(mc.frame(hud, BOXES)), "pointers");
+        check(mc.frame(hud, BOXES).equals("player,5000,5000,500,1000,Player_8,100\n"), "permitted ESP names");
+        check(mc.frame(hud, POINTERS).equals("player,5000,5000,500,1000,,100\n"), "pointers");
         other.posX = 4;
         mc.timer.renderPartialTicks = 0.5f;
         check(mc.frame(hud, NAMES).startsWith("player,4000,5000,"), "partial ticks");
@@ -148,6 +150,68 @@ public final class VisibleHudTest {
         check(mc.frame(hud, NAMES).isEmpty(), "no stale samples");
     }
 
+    private static void testLivingDetails(VisibleHud hud) {
+        Game mc = new Game();
+        Player p = new Player();
+        p.name = "Target";
+        p.display = new Text();
+        p.hp = 14.9f;
+        p.max = 20;
+        p.team = mc.local.team = new Object();
+        p.gear[0] = new Stack();
+        p.gear[0].name = "item.swordDiamond";
+        p.gear[4] = new Stack();
+        p.gear[4].name = "item.helmetIron";
+        p.effects.add(new Effect("potion.damageBoost", true));
+        p.effects.add(new Effect("potion.hidden", false));
+        mc.theWorld.playerEntities.add(p);
+        mc.theWorld.loadedEntityList.add(p);
+        String row = mc.frame(hud, BOXES);
+        check(row.endsWith(",Target,100,15|20|[VIP] Target|swordDiamond+helmetIron|Strength|1|1\n"),
+                "display data for permitted visible player");
+        p.renderName = false;
+        check(mc.frame(hud, BOXES).equals("player,5000,5000,500,1000,,100\n"), "private label on ESP");
+        p.renderName = true;
+        p.hidden = true;
+        check(mc.frame(hud, NAMES | BOXES).isEmpty(), "hidden player metadata");
+        EntityMob mob = new EntityMob();
+        EntityAnimal animal = new EntityAnimal();
+        mob.name = "Monster";
+        mob.hp = 8;
+        animal.name = "Animal";
+        animal.hp = 4;
+        mc.theWorld.loadedEntityList.add(mob);
+        mc.theWorld.loadedEntityList.add(animal);
+        check(mc.frame(hud, BOXES).isEmpty(), "creatures outside name tags");
+        row = mc.frame(hud, NAMES);
+        check(row.startsWith("mob,") && row.contains("Monster,100,8|") && row.contains("\nanimal,")
+                        && row.contains("Animal,100,4|"), "creature tags");
+        mob.renderName = false;
+        animal.eyeBlocked = true;
+        check(mc.frame(hud, NAMES).isEmpty(), "hidden creature labels");
+    }
+
+    private static void testFilterFlags() {
+        Game mc = new Game();
+        TargetRules rules = new TargetRules(Game.class, Local.class, Settings.class);
+        VisibleHud withFlags = new VisibleHud(Game.class, Local.class, rules);
+        Player player = new Player();
+        mc.theWorld.loadedEntityList.add(player);
+        rules.tick(mc.theWorld, mc.local, mc.gameSettings, null, TargetRules.ANTI_BOT);
+        player.ticksExisted = 19;
+        String row = mc.frame(withFlags, BOXES);
+        check(row.endsWith(",|||||||1\n") && !row.contains(player.id.toString()), "only filter result exported");
+        player.hp = 18;
+        player.max = 20;
+        player.ticksExisted = 20;
+        check(mc.frame(withFlags, BOXES).endsWith(",18|20||||||0\n"), "optional flag after actor");
+        player.eyeBlocked = true;
+        check(mc.frame(withFlags, BOXES).isEmpty(), "filter tags require visibility");
+        player.eyeBlocked = false;
+        rules.release();
+        check(mc.frame(withFlags, BOXES).endsWith(",18|20|||||\n"), "inactive filters omitted");
+    }
+
     private static void testOtherEntities(VisibleHud hud) {
         Game mc = new Game();
         EntityItem item = new EntityItem();
@@ -157,13 +221,19 @@ public final class VisibleHudTest {
         mc.theWorld.loadedEntityList.add(arrow);
         mc.theWorld.loadedEntityList.add(new Entity());
         check(mc.frame(hud, ITEMS).equals("item,5000,5000,500,1000,RedDye,100\n"), "item");
-        check(mc.frame(hud, ALERTS).isEmpty(), "resting");
+        item.stack = new Stack();
+        item.stack.item.id = 351;
+        item.stack.stackSize = 3;
+        check(mc.frame(hud, ITEMS).endsWith(",351|3\n"), "item stack");
+        check(mc.frame(hud, ALERTS).endsWith(",arrow|0\n"), "resting");
         arrow.motionZ = 1;
-        check(mc.frame(hud, ALERTS).isEmpty(), "outgoing");
+        check(mc.frame(hud, ALERTS).endsWith(",arrow|0\n"), "outgoing");
         arrow.motionZ = -1;
-        check(mc.frame(hud, ALERTS).equals("projectile,5000,5000,500,1000,Incoming,100\n"), "incoming");
+        check(mc.frame(hud, ALERTS).equals("projectile,5000,5000,500,1000,Incoming,100,arrow|2\n"), "incoming");
+        arrow.motionX = 0.2;
+        check(mc.frame(hud, ALERTS).endsWith(",arrow|1\n"), "nearby");
         arrow.motionX = 1;
-        check(mc.frame(hud, ALERTS).isEmpty(), "will pass to the side");
+        check(mc.frame(hud, ALERTS).endsWith(",arrow|0\n"), "will pass to the side");
         mc.theWorld.wall = 3;
         arrow.motionX = 0;
         check(mc.frame(hud, ALERTS | ITEMS).isEmpty(), "no occluded projectiles or items");
@@ -176,11 +246,20 @@ public final class VisibleHudTest {
         p.held = new Stack();
         p.held.item.id = 261;
         check(mc.frame(hud, PATH).isEmpty(), "idle bow");
+        String ghost = hud.frame(mc, p, PATH, true);
+        check(ghost.split("\n").length == 18 && ghost.startsWith("point,5267,5167,0,0,aim\n")
+                && p.using == null && p.duration == 0, "ghost is a local preview");
         p.using = p.held;
         p.duration = 20;
         check(mc.frame(hud, PATH).split("\n").length == 18, "charged bow");
         mc.theWorld.wall = 5;
-        check(mc.frame(hud, PATH).equals("point,5267,5167,0,0,0\n"), "first solid block");
+        check(mc.frame(hud, PATH).equals("point,5267,5167,0,0,aim\n"), "first solid block");
+        mc.theWorld.wallHit.hitVec = new Vec3(0, 1, 5);
+        check(mc.frame(hud, PATH).endsWith("point,5000,5000,0,0,target\n"), "visible impact");
+        mc.theWorld.occluded = true;
+        check(!mc.frame(hud, PATH).contains("target"), "occluded impact");
+        mc.theWorld.occluded = false;
+        mc.theWorld.wallHit.hitVec = null;
         for (int id : new int[]{332, 344, 368}) {
             p.held.item.id = id;
             check(mc.frame(hud, PATH).split("\n").length == 3, "throwable " + id);
@@ -225,9 +304,10 @@ public final class VisibleHudTest {
         InfoChunk info = new InfoChunk();
         mc.renderGlobal.renderInfos.add(info);
         info.renderChunk.data.tiles.add(tile);
-        check(mc.frame(hud, CHESTS).equals("chest,5000,5000,972,972,Chest,45\n"), "visible chest");
+        check(mc.frame(hud, CHESTS).equals("chest,5000,5000,972,972,Chest,45,chest|0\n"), "visible chest");
         mc.objectMouseOver = world.trace;
         check(mc.frame(hud, BLOCKS | CHESTS).split("\n").length == 1, "duplicate crosshair label");
+        mc.objectMouseOver = null;
         int confirmed = world.lookups;
         world.wall = 2;
         check(mc.frame(hud, CHESTS).isEmpty(), "wall in front of chest");
@@ -249,7 +329,15 @@ public final class VisibleHudTest {
         check(world.lookups == confirmed, "blocked or unrendered chest was queried");
         mc.local.rotationYaw = 0;
         world.state.block.id = 146;
-        check(mc.frame(hud, CHESTS).isEmpty(), "trapped chest");
+        tile.lidAngle = 0.4f;
+        check(mc.frame(hud, CHESTS).endsWith(",trapped|1\n"), "open trapped chest");
+        info.renderChunk.data.tiles.clear();
+        mc.objectMouseOver = world.trace;
+        check(mc.frame(hud, CHESTS).isEmpty(), "chest requires renderer entry");
+        world.state.block.id = 154;
+        check(mc.frame(hud, CHESTS).endsWith(",hopper|0\n"), "visible targeted hopper");
+        mc.objectMouseOver = null;
+        check(mc.frame(hud, CHESTS).isEmpty(), "no guessing nearby blocks");
     }
 
     private static void testLimitsAndPing(VisibleHud hud) {
@@ -275,7 +363,7 @@ public final class VisibleHudTest {
         Game mc = new Game();
         List<String> sent = new ArrayList<>();
         LocalModules modules = new LocalModules(Game.class, Local.class, Settings.class, (context, bytes) -> {
-            check(context == 23 && bytes.length <= 4096, "JNI envelope");
+            check(context == 23 && bytes.length <= 16384, "JNI envelope");
             String text = new String(bytes, StandardCharsets.US_ASCII);
             sent.add(text.substring(text.indexOf('\n') + 1));
             if (sent.size() == 1) return -3;
@@ -285,17 +373,17 @@ public final class VisibleHudTest {
         for (int i = 0; i < 5; i++) {
             if (i == 3) mc.theWorld.loadedEntityList.add(new Player());
             modules.tick(23, i * 50L, mc, mc.theWorld, mc.local, mc.gameSettings, null, null, BOXES,
-                    i != 4, false, false, false, 1000, 100);
+                    i != 4, false, false, false, 1000, 100, 0, false);
         }
         check(sent.size() == 5, "temporary publication failure must not disarm the HUD");
         check(sent.get(2).equals("status,0,0,0,0,ok\n"), "empty scene heartbeat");
-        check(sent.get(3).equals("status,0,0,0,0,ok\nplayer,5000,5000,500,1000,Player,100\n"),
+        check(sent.get(3).equals("status,0,0,0,0,ok\nplayer,5000,5000,500,1000,Test,100\n"),
                 "live frame protocol");
         check(sent.get(4).isEmpty(), "suspending the HUD clears old rows");
         StringBuilder rowData = new StringBuilder();
-        while (rowData.length() < 6000) rowData.append(sent.get(3));
+        while (rowData.length() < 18000) rowData.append(sent.get(3));
         byte[] packet = LocalModules.packet(1234, rowData.toString());
-        check(packet.length <= 4096 && packet.length > 4000 && packet[packet.length - 1] == '\n',
+        check(packet.length <= 16384 && packet.length > 16300 && packet[packet.length - 1] == '\n',
                 "JNI boundary must retain complete records");
     }
 
@@ -311,13 +399,44 @@ public final class VisibleHudTest {
         boolean isSneaking() { return sneaking; }
         boolean isInRangeToRenderDist(double d) { return d <= renderDistance * renderDistance; }
         String getName() { return name; }
+        Text display;
+        Text getDisplayName() { return display; }
     }
 
-    static class EntityItem extends Entity {}
+    static class Text {
+        String getUnformattedText() { return "\u00a7b[VIP] Ta,r|g\net"; }
+    }
+    static class EntityItem extends Entity {
+        Stack stack;
+        Stack getEntityItem() { return stack; }
+    }
     static class EntityArrow extends Entity {}
-    static class Player extends Entity {
+    static class Effect {
+        final String name;
+        final boolean visible;
+        Effect(String name, boolean visible) { this.name = name; this.visible = visible; }
+        String getEffectName() { return name; }
+        boolean getIsShowParticles() { return visible; }
+    }
+    static class Living extends Entity {
+        float hp = Float.NaN, max = Float.NaN;
+        Object team;
+        Stack[] gear = new Stack[5];
+        List<Effect> effects = new ArrayList<>();
+        float getHealth() { return hp; }
+        float getMaxHealth() { return max; }
+        Object getTeam() { return team; }
+        Stack getEquipmentInSlot(int slot) { return gear[slot]; }
+        List<Effect> getActivePotionEffects() { return effects; }
+    }
+    static class EntityMob extends Living {}
+    static class EntityAnimal extends Living {}
+    static class Player extends Living {
         boolean spectator;
-        Object getTeam() { return null; }
+        public int ticksExisted = 20;
+        UUID id = new UUID(3, 4);
+        public UUID getUniqueID() { return id; }
+        @Override public Object getTeam() { return team; }
         boolean isSpectator() { return spectator; }
         boolean canEntityBeSeen(Entity e) { return !e.eyeBlocked; }
         float getEyeHeight() { return 1; }
@@ -327,7 +446,7 @@ public final class VisibleHudTest {
         Queue sendQueue = new Queue();
         Stack held, using;
         int duration;
-        UUID getUniqueID() { return new UUID(1, 2); }
+        @Override public UUID getUniqueID() { return new UUID(1, 2); }
         Stack getCurrentEquippedItem() { return held; }
         Stack getItemInUse() { return using; }
         int getItemInUseDuration() { return duration; }
@@ -341,6 +460,9 @@ public final class VisibleHudTest {
     static class Stack {
         Item item = new Item();
         Item getItem() { return item; }
+        int stackSize;
+        String name;
+        String getUnlocalizedName() { return name; }
     }
     static class Item {
         int id;
@@ -372,8 +494,8 @@ public final class VisibleHudTest {
     static class Timer { float renderPartialTicks = 1; }
     static class Settings { int thirdPersonView; }
     static class Vec3 {
-        double z;
-        Vec3(double x, double y, double z) { this.z = z; }
+        double xCoord, yCoord, zCoord;
+        Vec3(double x, double y, double z) { this.xCoord = x; this.yCoord = y; this.zCoord = z; }
     }
     static class World {
         List<Entity> loadedEntityList = new ArrayList<>();
@@ -382,13 +504,20 @@ public final class VisibleHudTest {
         State state = new State();
         Hit trace;
         int lookups;
-        public Hit rayTraceBlocks(Vec3 a, Vec3 b) { return b.z >= wall ? new Hit(new Pos(0, 0, 0)) : trace; }
+        boolean occluded;
+        Hit wallHit = new Hit(new Pos(0, 0, 0));
+        public Hit rayTraceBlocks(Vec3 a, Vec3 b) {
+            if (b.zCoord < wall) return trace;
+            if (occluded && a.zCoord == 0) return new Hit(new Pos(0, 0, 1));
+            return wallHit;
+        }
         State getBlockState(Pos pos) { lookups++; return state; }
     }
     enum Kind { BLOCK, ENTITY }
     static class Hit {
         Kind typeOfHit = Kind.BLOCK;
         Object sideHit = new Object();
+        Vec3 hitVec;
         Pos pos;
         Hit(Pos pos) { this.pos = pos; }
         Pos getBlockPos() { return pos; }
@@ -428,7 +557,7 @@ public final class VisibleHudTest {
         World getWorld() { return world; }
         boolean isInvalid() { return invalid; }
     }
-    static class TileEntityChest extends Tile {}
+    static class TileEntityChest extends Tile { float lidAngle; }
     private static void check(boolean ok, String message) {
         if (!ok) throw new AssertionError(message);
     }

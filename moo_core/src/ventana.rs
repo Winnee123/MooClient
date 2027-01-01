@@ -30,12 +30,13 @@ use windows_sys::{
                 GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
                 IsWindowVisible, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW,
                 RegisterClassExW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongW,
-                SetWindowPos, ShowWindow, UnregisterClassW, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW,
-                LWA_ALPHA, LWA_COLORKEY, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
-                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND,
-                WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-                WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, GWL_EXSTYLE,
+                HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, LWA_COLORKEY, MSG, MWMO_INPUTAVAILABLE,
+                PM_REMOVE, QS_ALLINPUT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+                WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+                WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WNDCLASSEXW,
+                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -303,7 +304,7 @@ impl Ventana {
         }
         let shift = GetAsyncKeyState(VK_RSHIFT as i32) < 0;
         // Una tecla que ya venía pulsada al cambiar de aplicación no abre el menú.
-        if !nueva && shift && !self.shift {
+        if !nueva && shift && !self.shift && self.app.st.edicion.is_none() {
             self.liberar();
             self.app.alternar(false);
         }
@@ -373,6 +374,37 @@ impl Ventana {
             return;
         }
         self.con_foco = true;
+        if let Some(edicion) = self.app.st.edicion.as_mut() {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_TAB};
+            match msg.message {
+                WM_KEYDOWN => {
+                    let tecla = msg.wParam as u16;
+                    match tecla {
+                        VK_ESCAPE => self.app.st.edicion = None,
+                        VK_RETURN | VK_TAB => {
+                            if edicion.completo() {
+                                self.app.confirmar_edicion();
+                            }
+                        }
+                        _ => {
+                            if !edicion.mover(tecla) {
+                                TranslateMessage(msg);
+                            }
+                        }
+                    }
+                    self.repintar = true;
+                    return;
+                }
+                WM_CHAR => {
+                    if let Some(c) = char::from_u32(msg.wParam as u32) {
+                        edicion.escribir(c);
+                    }
+                    self.repintar = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
         if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
             && self.app.st.capturando_tecla_auto_clicker
         {

@@ -57,7 +57,7 @@ activados. Lee los porcentajes `jump_reset_chance_pct`,
 `jump_reset_accuracy_min_pct` y `jump_reset_accuracy_max_pct` con valor
 predeterminado de 100.
 
-El protocolo 5 exige una señal reciente en
+El protocolo 6 exige una señal reciente en
 `%LOCALAPPDATA%\MooClient\session.status`. El HUD publica `active`, `pid`,
 `game_pid`, `aim`, `jump` y `updated_ms` cada 250 ms mientras haya módulos
 activos y el juego tenga el foco. Cuando se activa un módulo de movimiento
@@ -77,7 +77,7 @@ Sprint y el bit 1 para No Jump Delay. Para confirmar un giro comprueba que
 aumente `aim_applied`. Los estados `error_mapping_or_schedule` y `error_tick` desactivan
 el puente.
 
-En `bridge.status`, el protocolo 5 requiere el campo `modules` incluso
+En `bridge.status`, el protocolo 6 requiere el campo `modules` incluso
 cuando no se detecta ninguna función adicional. La máscara de la sesión
 se cruza con las funciones disponibles en ese momento. En una pantalla
 abierta solo se aceptan permisos de inventario y cada acción vuelve a
@@ -90,6 +90,17 @@ estado de la lectura incluso sin objetivos. La proyección de entidades
 incluye la distancia en décimas de bloque. Un error de publicación temporal
 se reintenta al siguiente ciclo. `visual_fullbright_brightness` y
 `visual_anti_debuff_reduction` son porcentajes de la configuración del HUD.
+`visual_fullbright_fade_ms` indica el tiempo de transición de gamma y
+`visual_trajectories_ghost` habilita la simulación de arco sin tensar.
+La página de marcadores `Local\MooClient.Hud.v5.{pid}` admite 16 KiB.
+Cada fila incluye el tipo, cuatro coordenadas normalizadas y una etiqueta.
+Después pueden aparecer la distancia y un campo con datos separados por
+`|`. Las muestras de actores admiten vida, máximo, nombre mostrado, equipo,
+efectos con partículas, equipo de juego, fuerza y dos indicadores opcionales
+de los filtros locales. Los objetos incluyen identificador y cantidad,
+los contenedores incluyen el tipo y el estado de la tapa y los proyectiles
+incluyen el tipo y el nivel de aproximación. Los datos ausentes se omiten.
+Los [ajustes de Visuals](../VISUALS.md) se aplican a las muestras visibles.
 La compilación completa incluye una prueba de extremo a extremo entre una
 JVM de prueba y el dibujado en Rust con el JAR de producción.
 

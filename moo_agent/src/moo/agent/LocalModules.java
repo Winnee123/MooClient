@@ -41,7 +41,7 @@ final class LocalModules {
         chest = new LocalChest(game, player);
         consumables = new LocalConsumables(game, player, options);
         delays = new LocalDelays(game, player);
-        hud = new VisibleHud(game, player);
+        hud = new VisibleHud(game, player, rules);
     }
 
     int supported() {
@@ -57,7 +57,8 @@ final class LocalModules {
 
     void tick(long context, long now, Object game, Object world, Object player, Object options,
               Object screen, Object pointed, int permissions, boolean playing,
-              boolean attacking, boolean mining, boolean using, int brightness, int reduction) {
+              boolean attacking, boolean mining, boolean using, int brightness, int reduction,
+              int fadeMs, boolean ghostBow) {
         if (level != world) {
             release(context);
             level = world;
@@ -75,7 +76,7 @@ final class LocalModules {
         edge.tick(game, player, options, active);
         inventory.tick(game, player, screen, inMenu, now);
         chest.tick(game, player, screen, active | inMenu, now);
-        visuals.tick(game, player, options, active, brightness, reduction);
+        visuals.tick(game, player, options, active, brightness, reduction, fadeMs);
         delays.tick(game, player, active, attacking, mining, using);
 
         String update = rules.pollNotice();
@@ -85,7 +86,7 @@ final class LocalModules {
         }
         if ((active & TargetRules.FRIENDS) == 0 || now >= until) notice = "";
         if (!hudReady) return;
-        String rows = hud.frame(game, player, active);
+        String rows = hud.frame(game, player, active, ghostBow);
         if (!notice.isEmpty()) rows = "notice,0,0,0,0," + notice + "\n" + rows;
         if ((active & hud.supported()) != 0) rows = "status,0,0,0,0," + hud.status() + "\n" + rows;
         publish(context, rows);
@@ -94,7 +95,7 @@ final class LocalModules {
     static byte[] packet(long time, String rows) {
         String payload = time + "\n" + rows;
         // Only complete ASCII records may cross the JNI page boundary.
-        if (payload.length() > 4096) payload = payload.substring(0, payload.lastIndexOf('\n', 4095) + 1);
+        if (payload.length() > 16384) payload = payload.substring(0, payload.lastIndexOf('\n', 16383) + 1);
         return payload.getBytes(StandardCharsets.US_ASCII);
     }
 

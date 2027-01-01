@@ -13,14 +13,15 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, INVALID_HANDLE_VALUE, POINT, SIZE},
     Graphics::Gdi::{
-        CreatePen, CreateSolidBrush, DeleteObject, GetTextExtentPoint32W, IntersectClipRect,
-        Polygon, Polyline, RestoreDC, SaveDC, SelectObject, SetBkMode, DT_CENTER, DT_END_ELLIPSIS,
-        FW_SEMIBOLD, HDC, HFONT, PS_SOLID, TRANSPARENT,
+        CreateBitmap, CreatePatternBrush, CreatePen, CreateSolidBrush, DeleteObject, Ellipse,
+        FillRect, GetStockObject, GetTextExtentPoint32W, IntersectClipRect, PatBlt, Polygon,
+        Polyline, RestoreDC, RoundRect, SaveDC, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+        DT_CENTER, DT_END_ELLIPSIS, FW_SEMIBOLD, HDC, HFONT, NULL_BRUSH, PS_SOLID, TRANSPARENT,
     },
     System::Memory::*,
 };
 
-const LIMIT: usize = 4096;
+const LIMIT: usize = 16_384;
 const WORDS: usize = LIMIT / 4 + 2;
 pub(crate) const VISUALS: u32 = 0x1ff << 20;
 const MAX_ROWS: usize = 50; // 48 markers, one notice and one status
@@ -40,7 +41,7 @@ impl Drop for View {
 }
 impl View {
     fn new(pid: u32, writer: bool) -> Option<Self> {
-        let name = a_utf16(&format!(r"Local\MooClient.Hud.v4.{pid}"));
+        let name = a_utf16(&format!(r"Local\MooClient.Hud.v5.{pid}"));
         let size = WORDS * 4;
         unsafe {
             let (handle, access) = if writer {
@@ -212,24 +213,75 @@ impl Screen {
 
     pub(crate) fn preview(id: &str) -> Self {
         let rows = match id {
-            "name_tags" => "player,5000,6600,1200,1000,Alex,36",
-            "player_esp" => "player,5000,5000,1600,6700,Alex,36",
-            "pointers" => "player,5000,3900,700,300,Alex,36",
-            "item_esp" => "item,5000,6500,1250,3000,Apple,24",
-            "block_esp" => "block,5000,6500,1650,4200,Stone,32",
-            "chest_esp" => "chest,5000,6500,2000,3700,Chest,38",
-            "indicators" => "projectile,5000,6500,0,0,Incoming,33",
+            "name_tags" => {
+                "player,5000,8800,1200,200,Alex,36,16|20|[Blue] Alex|Iron sword|Speed II|0|1"
+            }
+            "player_esp" => "player,5000,5900,1600,5850,Alex,36,14|20|[Blue] Alex|||0|0",
+            "pointers" => "player,5000,2700,700,300,Alex,36,14|20|Alex|||0|0",
+            "item_esp" => "item,5000,6500,1250,3000,Apple,24,260|3",
+            "block_esp" => "block,5000,6500,1650,4200,Stone,9",
+            "chest_esp" => "chest,5000,6500,2000,3700,Chest,38,chest|1",
+            "indicators" => "projectile,5000,8300,0,0,Arrow,33,arrow|2",
             "ping_fix" => "ping,0,0,0,0,42",
             "trajectories" => concat!(
-                "point,1200,7400,0,0,0\npoint,2100,5400,0,0,0\npoint,3100,3800,0,0,0\n",
+                "point,1200,7400,0,0,aim\npoint,2100,5400,0,0,0\npoint,3100,3800,0,0,0\n",
                 "point,4100,2900,0,0,0\npoint,5100,2700,0,0,0\npoint,6100,3300,0,0,0\n",
-                "point,7100,4400,0,0,0\npoint,8000,6000,0,0,0\npoint,8800,7800,0,0,0"
+                "point,7100,4400,0,0,0\npoint,8000,6000,0,0,0\npoint,8800,7800,0,0,target"
             ),
             _ => return Self::default(),
         };
         Self {
             mask: modules::extension(id),
             frame: rows.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn preview_for(id: &str, key: &str) -> Self {
+        // The same type and switches as in a live frame, without reading the game.
+        let kind = key.strip_suffix("_color").unwrap_or(key);
+        let frame = match id {
+            "name_tags" if key == "animals" || key.starts_with("animal_") => {
+                "animal,5000,8800,1200,200,Cow,36,8|10|Cow||Speed||".to_owned()
+            }
+            "name_tags" if key == "mobs" || key.starts_with("mob_") => {
+                "mob,5000,8800,1200,200,Zombie,36,14|20|Zombie||Weakness||".to_owned()
+            }
+            "chest_esp" => {
+                let (label, open) = match kind {
+                    "chest" => ("Chest", 1),
+                    "trapped" => ("Trapped", 1),
+                    "ender" => ("Ender", 1),
+                    "hopper" => ("Hopper", 0),
+                    "furnace" => ("Furnace", 0),
+                    "dispenser" => ("Dispenser", 0),
+                    "dropper" => ("Dropper", 0),
+                    _ => return Self::preview(id),
+                };
+                format!("chest,5000,6500,2000,3700,{label},38,{kind}|{open}")
+            }
+            "indicators" => {
+                let kind = if key == "uncommon_color" {
+                    "potion"
+                } else {
+                    kind
+                };
+                let label = match kind {
+                    "arrow" => "Arrow",
+                    "pearl" => "Pearl",
+                    "potion" => "Potion",
+                    "egg" => "Egg",
+                    "snowball" => "Snowball",
+                    "fireball" => "Fireball",
+                    _ => return Self::preview(id),
+                };
+                format!("projectile,5000,8300,0,0,{label},33,{kind}|2")
+            }
+            _ => return Self::preview(id),
+        };
+        Self {
+            mask: modules::extension(id),
+            frame,
             ..Self::default()
         }
     }
@@ -259,13 +311,17 @@ impl Screen {
         let size = |id, key, lo, hi| settings.get(id, key).clamp(lo, hi) as i32;
         let mut labels = Vec::new();
         let mut previous = None;
-        for line in self.frame.lines().take(MAX_ROWS) {
-            let Some(row) = parse(line) else {
+        let mut rows: Vec<_> = self.frame.lines().take(MAX_ROWS).map(parse).collect();
+        if self.mask & modules::extension("item_esp") != 0 && settings.on("item_esp", "group") {
+            group_items(&mut rows, w, h, settings.get("item_esp", "range"));
+        }
+        for row in rows {
+            let Some(row) = row else {
                 previous = None;
                 continue;
             };
             // Only connect consecutive, verified trajectory samples in this frame.
-            if row.kind != "point" {
+            if row.kind != "point" || row.label == "aim" {
                 previous = None;
             }
             let active = |id: &str| {
@@ -277,52 +333,88 @@ impl Screen {
             let (dx, dy) = ((width * w / 20000).max(4), (height * h / 20000).max(4));
             let bounds = Caja::nueva(x - dx, y - dy, x + dx, y + dy);
             match row.kind {
-                "player" => {
-                    if active("player_esp") {
-                        frame_box(
-                            hdc,
-                            bounds,
-                            color("player_esp"),
-                            size("player_esp", "width", 1, 4),
-                            settings.get("player_esp", "style") == 1,
-                        );
+                "player" | "mob" | "animal" => {
+                    let actor = match row.detail {
+                        Detail::Actor(info) => info,
+                        _ => Living::default(),
+                    };
+                    let player = row.kind == "player";
+                    let mut name = if self.mask & modules::extension("name_tags") != 0 {
+                        row.name_tag(actor, cfg, color("name_tags"), bounds)
+                    } else {
+                        None
+                    };
+                    if player && active("player_esp") && row.player_allowed(actor, cfg) {
+                        let id = "player_esp";
+                        let tint = color(id);
+                        let frame = if settings.on(id, "normal") {
+                            bounds
+                        } else {
+                            expand(bounds, 3)
+                        };
+                        density(hdc, frame, tint, settings.get(id, "fill"));
+                        if settings.on(id, "box") {
+                            actor_frame(
+                                hdc,
+                                frame,
+                                tint,
+                                size(id, "width", 1, 4),
+                                settings.get(id, "style"),
+                            );
+                        }
+                        if settings.on(id, "health") && actor.maximum > 0 {
+                            health_bar(hdc, frame, actor);
+                        }
+                        if name.is_none() && settings.on(id, "name") && !row.label.is_empty() {
+                            let label = row.name(actor, settings.on(id, "display"));
+                            let mut tag = Label::new(frame, label.to_owned(), tint);
+                            if !settings.on(id, "background") {
+                                tag.opacity = 0;
+                            }
+                            name = Some(tag);
+                        }
                     }
-                    // An empty name means that Minecraft withheld the name tag.
-                    if !row.label.is_empty() && active("name_tags") {
-                        labels.push(Label {
-                            bounds,
-                            text: row.text(settings.on("name_tags", "distance")),
-                            color: color("name_tags"),
-                            font: size("name_tags", "size", 11, 20),
-                            background: settings.on("name_tags", "background"),
-                        });
+                    if let Some(label) = name {
+                        labels.push(label);
                     }
-                    if active("pointers") {
-                        let radius = size("pointers", "size", 3, 12);
-                        let y = (bounds.b + radius + 4).min((h - radius - 2).max(radius));
-                        let tint = color("pointers");
-                        if settings.get("pointers", "style") == 1 {
+                    if player && active("pointers") {
+                        let id = "pointers";
+                        let r = size(id, "size", 3, 12);
+                        let offset = (r + 5) * size(id, "radius", 25, 200) / 100;
+                        let y = (bounds.b + offset).min((h - r - 2).max(r));
+                        let mut tint = color(id);
+                        if settings.on(id, "fade") {
+                            if let Some(d) = row.distance {
+                                let range = settings.get(id, "range").max(1) * 10;
+                                tint = mezclar_ref(
+                                    tint,
+                                    INK,
+                                    (u64::from(d) * 145 / u64::from(range)).min(145) as u8,
+                                );
+                            }
+                        }
+                        if settings.get(id, "style") == 1 {
                             shape(
                                 hdc,
                                 &[
-                                    POINT {
-                                        x: x - radius,
-                                        y: y + radius,
-                                    },
-                                    POINT { x, y: y - radius },
-                                    POINT {
-                                        x: x + radius,
-                                        y: y + radius,
-                                    },
-                                    POINT {
-                                        x,
-                                        y: y + radius / 2,
-                                    },
+                                    pt(x - r, y + r),
+                                    pt(x, y - r),
+                                    pt(x + r, y + r),
+                                    pt(x, y + r / 2),
                                 ],
                                 tint,
                             );
                         } else {
-                            dot(hdc, x, y, radius, tint);
+                            dot(hdc, x, y, r, tint);
+                        }
+                        if settings.on(id, "distance") && row.distance.is_some() {
+                            let mut tag = Label::new(
+                                Caja::nueva(x - r, y - r, x + r, y + r),
+                                distance_text("", row.distance),
+                                tint,
+                            );
+                            tag.below = true;
+                            labels.push(tag);
                         }
                     }
                 }
@@ -332,70 +424,152 @@ impl Screen {
                         "chest" => "chest_esp",
                         _ => "item_esp",
                     };
-                    if id == "block_esp" {
-                        if self.mask & modules::extension(id) == 0 {
-                            continue;
-                        }
-                    } else if !active(id) {
+                    if !active(id) {
                         continue;
                     }
+                    let mut tint = color(id);
+                    let mut label = row.text(false);
+                    let mut highlight = false;
+                    match row.kind {
+                        "item" => {
+                            if !row.item_allowed(cfg) {
+                                continue;
+                            }
+                            if let Detail::Item { count, .. } = row.detail {
+                                if count > 1 {
+                                    label.push_str(&format!("  ×{count}"));
+                                }
+                            }
+                        }
+                        "block" => {
+                            if settings.on(id, "tracer") {
+                                stroke(hdc, &[pt(w / 2, h - 2), pt(x, bounds.b)], tint, 1);
+                            }
+                            density(
+                                hdc,
+                                bounds,
+                                visible_color(settings.color_for(id, "fill_color", tema.acento)),
+                                settings.get(id, "fill"),
+                            );
+                        }
+                        _ => {
+                            let (kind, open) = match row.detail {
+                                Detail::Storage { kind, open } => (kind, open),
+                                _ => ("chest", false),
+                            };
+                            if !settings.on(id, kind) {
+                                continue;
+                            }
+                            if kind != "chest" {
+                                tint = visible_color(settings.color_for(
+                                    id,
+                                    &format!("{kind}_color"),
+                                    tema.acento,
+                                ));
+                            }
+                            highlight = open && settings.on(id, "open");
+                            if highlight {
+                                label.push_str("  [open]");
+                            }
+                        }
+                    }
                     let style = settings.get(id, "style");
-                    let tint = color(id);
                     if style != 1 {
                         frame_box(hdc, bounds, tint, size(id, "width", 1, 4), false);
+                        if highlight {
+                            dot(hdc, bounds.r, bounds.t, 4, rgb(250, 247, 211));
+                        }
                     }
-                    if style != 2 && !row.label.is_empty() {
-                        labels.push(Label::new(
-                            bounds,
-                            row.text(settings.on(id, "distance")),
-                            tint,
-                        ));
+                    if style != 2 && !label.is_empty() {
+                        if settings.on(id, "distance") {
+                            label = if row.distance.is_none() {
+                                row.text(true)
+                            } else {
+                                distance_text(&label, row.distance)
+                            };
+                        }
+                        let mut tag = Label::new(bounds, label, tint);
+                        if id == "item_esp" {
+                            tag.font = scaled_size(cfg, id, row.distance);
+                        }
+                        labels.push(tag);
                     }
                 }
                 "point" if self.mask & modules::extension("trajectories") != 0 => {
-                    let tint = color("trajectories");
-                    let radius = size("trajectories", "size", 1, 6);
-                    if settings.get("trajectories", "style") == 1 {
-                        let current = POINT { x, y };
+                    let id = "trajectories";
+                    let tint = color(id);
+                    let radius = size(id, "size", 1, 6);
+                    let current = pt(x, y);
+                    let line = settings.get(id, "style") == 1;
+                    if line {
                         if let Some(start) = previous {
                             stroke(hdc, &[start, current], tint, radius);
-                        } else {
-                            dot(hdc, x, y, radius, tint);
                         }
-                        previous = Some(current);
-                    } else {
+                    }
+                    if matches!(row.label, "aim" | "target") {
+                        let key = if row.label == "aim" {
+                            "aim_color"
+                        } else {
+                            "target_color"
+                        };
+                        dot(
+                            hdc,
+                            x,
+                            y,
+                            radius + 2,
+                            visible_color(settings.color_for(id, key, tema.acento)),
+                        );
+                    } else if !line || previous.is_none() {
                         dot(hdc, x, y, radius, tint);
                     }
+                    previous = (row.label != "target").then_some(current);
                 }
                 "projectile" if active("indicators") => {
-                    let radius = size("indicators", "size", 3, 12);
-                    let tint = color("indicators");
+                    let id = "indicators";
+                    // The six/seven-field protocol only sent incoming projectiles.
+                    let (kind, level) = match row.detail {
+                        Detail::Projectile { kind, level } => (kind, level),
+                        _ => ("", 1),
+                    };
+                    if level < settings.get(id, "mode")
+                        || (!kind.is_empty() && !settings.on(id, kind))
+                    {
+                        continue;
+                    }
+                    let r = size(id, "size", 3, 12);
+                    let y = (y - (r + 4) * size(id, "radius", 25, 200) / 100).max(r + 2);
+                    let tint = if matches!(kind, "pearl" | "potion" | "fireball") {
+                        visible_color(settings.color_for(id, "uncommon_color", tema.acento))
+                    } else {
+                        color(id)
+                    };
                     shape(
                         hdc,
                         &[
-                            POINT {
-                                x,
-                                y: y - radius - 1,
-                            },
-                            POINT {
-                                x: x + radius + 1,
-                                y,
-                            },
-                            POINT {
-                                x,
-                                y: y + radius + 1,
-                            },
-                            POINT {
-                                x: x - radius - 1,
-                                y,
-                            },
+                            pt(x, y - r - 1),
+                            pt(x + r + 1, y),
+                            pt(x, y + r + 1),
+                            pt(x - r - 1, y),
                         ],
                         tint,
                     );
-                    if settings.on("indicators", "label") && !row.label.is_empty() {
+                    if level == 2 {
+                        dot(hdc, x, y, (r / 3).max(1), rgb(255, 255, 255));
+                    }
+                    let base = if settings.on(id, "label") {
+                        row.label
+                    } else {
+                        ""
+                    };
+                    let label = if settings.on(id, "distance") {
+                        distance_text(base, row.distance)
+                    } else {
+                        base.to_owned()
+                    };
+                    if !label.is_empty() {
                         labels.push(Label::new(
-                            Caja::nueva(x - radius, y - radius, x + radius, y + radius),
-                            row.label.to_owned(),
+                            Caja::nueva(x - r, y - r, x + r, y + r),
+                            label,
                             tint,
                         ));
                     }
@@ -450,14 +624,250 @@ impl Screen {
     }
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Living<'a> {
+    hp: u32,
+    maximum: u32,
+    display: &'a str,
+    equipment: &'a str,
+    effects: &'a str,
+    team: bool,
+    strength: bool,
+    flags: u32,
+}
+
+impl Living<'_> {
+    fn bot(self) -> bool {
+        self.flags & 1 != 0
+    }
+    fn friend(self) -> bool {
+        self.flags & 2 != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Detail<'a> {
+    Basic,
+    Actor(Living<'a>),
+    Item { id: u32, count: u32 },
+    Storage { kind: &'a str, open: bool },
+    Projectile { kind: &'a str, level: u32 },
+}
+
+fn number(text: &str) -> Option<u32> {
+    if text.bytes().all(|ch| ch.is_ascii_digit()) {
+        text.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn flag(text: &str) -> Option<bool> {
+    match text {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+fn detail<'a>(kind: &str, value: &'a str) -> Option<Detail<'a>> {
+    if value.len() > 384 || !value.bytes().all(|b| (32..=126).contains(&b)) {
+        return None;
+    }
+    let mut fields = value.split('|');
+    let parsed = match kind {
+        "player" | "mob" | "animal" => {
+            // Optional reflection fields can be blank even for an otherwise
+            // valid sample. Unknown health must never look like zero health.
+            let (hp, maximum) = (fields.next()?, fields.next()?);
+            let (hp, maximum) = if hp.is_empty() || maximum.is_empty() {
+                (0, 0)
+            } else {
+                (number(hp)?, number(maximum)?)
+            };
+            let optional_flag = |text: &str| {
+                if text.is_empty() {
+                    Some(false)
+                } else {
+                    flag(text)
+                }
+            };
+            Detail::Actor(Living {
+                hp,
+                maximum,
+                display: fields.next()?,
+                equipment: fields.next()?,
+                effects: fields.next()?,
+                team: optional_flag(fields.next()?)?,
+                strength: optional_flag(fields.next()?)?,
+                flags: match fields.next() {
+                    Some(value) if kind == "player" => number(value).filter(|n| *n <= 3)?,
+                    Some(_) => return None,
+                    None => 0,
+                },
+            })
+        }
+        "item" => Detail::Item {
+            id: number(fields.next()?).filter(|n| *n > 0)?,
+            count: number(fields.next()?).filter(|n| *n > 0)?,
+        },
+        "chest" => {
+            let kind = fields.next()?;
+            if !matches!(
+                kind,
+                "chest" | "trapped" | "ender" | "hopper" | "furnace" | "dispenser" | "dropper"
+            ) {
+                return None;
+            }
+            Detail::Storage {
+                kind,
+                open: flag(fields.next()?)?,
+            }
+        }
+        "projectile" => {
+            let kind = fields.next()?;
+            if !matches!(
+                kind,
+                "arrow" | "pearl" | "potion" | "egg" | "snowball" | "fireball"
+            ) {
+                return None;
+            }
+            Detail::Projectile {
+                kind,
+                level: number(fields.next()?).filter(|n| *n <= 2)?,
+            }
+        }
+        _ => return None,
+    };
+    fields.next().is_none().then_some(parsed)
+}
+
+#[derive(Clone, Copy)]
 struct Row<'a> {
     kind: &'a str,
     dims: [i32; 4],
     label: &'a str,
     distance: Option<u32>,
+    detail: Detail<'a>,
 }
 
-impl Row<'_> {
+fn distance_text(label: &str, distance: Option<u32>) -> String {
+    match distance {
+        Some(d) => {
+            let space = if label.is_empty() { "" } else { "  " };
+            format!("{label}{space}{}.{} m", d / 10, d % 10)
+        }
+        None => label.to_owned(),
+    }
+}
+
+fn listed(list: &str, name: &str, id: Option<u32>) -> bool {
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .any(|s| s.eq_ignore_ascii_case(name) || id.is_some_and(|n| number(s) == Some(n)))
+}
+
+fn scaled_size(cfg: &Config, id: &str, distance: Option<u32>) -> i32 {
+    let base = cfg.visuales.get(id, "size").clamp(11, 20) as i32;
+    if let Some(d) = distance.filter(|_| cfg.visuales.on(id, "auto_scale")) {
+        // Compensate for distant targets without shrinking near-field text.
+        return (base + d.min(640).div_ceil(80) as i32).min(20);
+    }
+    base
+}
+
+impl<'a> Row<'a> {
+    fn name(&self, actor: Living<'a>, display: bool) -> &'a str {
+        // A blank label from the game must never be recovered from its metadata.
+        if !self.label.is_empty() && display && !actor.display.is_empty() {
+            actor.display
+        } else {
+            self.label
+        }
+    }
+
+    fn player_allowed(&self, actor: Living<'_>, cfg: &Config) -> bool {
+        let s = &cfg.visuales;
+        let id = "player_esp";
+        if (s.on(id, "hide_bots") && actor.bot())
+            || (s.on(id, "enemy") && (actor.team || actor.friend()))
+        {
+            return false;
+        }
+        if s.on(id, "listed") || (s.on(id, "priority") && !actor.friend()) {
+            return listed(s.texto(id, "names"), self.label, None);
+        }
+        true
+    }
+
+    fn item_allowed(&self, cfg: &Config) -> bool {
+        let item = match self.detail {
+            Detail::Item { id, .. } => Some(id),
+            _ => None,
+        };
+        !cfg.visuales.on("item_esp", "whitelist")
+            || listed(cfg.visuales.texto("item_esp", "allowed"), self.label, item)
+    }
+
+    fn name_tag(&self, actor: Living<'a>, cfg: &Config, color: u32, bounds: Caja) -> Option<Label> {
+        let id = "name_tags";
+        let s = &cfg.visuales;
+        let (group, health, distance, effects, range) = match self.kind {
+            "player" => ("players", "health", "distance", "effects", "range"),
+            "mob" => (
+                "mobs",
+                "mob_health",
+                "mob_distance",
+                "mob_effects",
+                "mob_range",
+            ),
+            "animal" => (
+                "animals",
+                "animal_health",
+                "animal_distance",
+                "animal_effects",
+                "animal_range",
+            ),
+            _ => return None,
+        };
+        let player = self.kind == "player";
+        if self.label.is_empty()
+            || !s.on(id, group)
+            || !in_range(self.distance, || s.get(id, range))
+            || (player && s.on(id, "hide_bots") && actor.bot())
+        {
+            return None;
+        }
+        let mut caption = self.name(actor, s.on(id, "display")).to_owned();
+        if s.on(id, health) && actor.maximum > 0 {
+            caption.push_str(&format!("  {}/{} HP", actor.hp, actor.maximum));
+        }
+        if player && s.on(id, "strength") && actor.strength {
+            caption.push_str("  STR");
+        }
+        if s.on(id, distance) {
+            caption = distance_text(&caption, self.distance);
+        }
+        for (enabled, value) in [
+            (player && s.on(id, "equipment"), actor.equipment),
+            (s.on(id, effects), actor.effects),
+        ] {
+            if enabled && !value.is_empty() {
+                caption.push('\n');
+                caption.push_str(&value.replace('+', " · "));
+            }
+        }
+        let mut result = Label::new(bounds, caption, color);
+        result.font = scaled_size(cfg, id, self.distance);
+        result.opacity = if s.on(id, "background") {
+            s.get(id, "opacity").min(100)
+        } else {
+            0
+        };
+        Some(result)
+    }
+
     fn text(&self, show_distance: bool) -> String {
         // Older publishers added the distance to the block name itself.
         let mut label = self.label;
@@ -472,10 +882,50 @@ impl Row<'_> {
                 }
             }
         }
-        if let Some(d) = self.distance.filter(|_| show_distance) {
-            format!("{label}  {}.{} m", d / 10, d % 10)
-        } else {
-            label.to_owned()
+        distance_text(label, self.distance.filter(|_| show_distance))
+    }
+}
+
+// Only combine matching visible samples, at similar depth and close in screen space.
+// Preserve the first marker rather than inventing a location between two items.
+fn group_items(rows: &mut [Option<Row<'_>>], w: i32, h: i32, range: u32) {
+    for i in 0..rows.len() {
+        let (before, rest) = rows.split_at_mut(i);
+        let Some(candidate) = rest[0] else {
+            continue;
+        };
+        let Detail::Item { id, count } = candidate.detail else {
+            continue;
+        };
+        let Some(d) = candidate
+            .distance
+            .filter(|_| in_range(candidate.distance, || range))
+        else {
+            continue;
+        };
+        for other in before.iter_mut().flatten() {
+            let Detail::Item {
+                id: other_id,
+                count: total,
+            } = &mut other.detail
+            else {
+                continue;
+            };
+            if *other_id != id
+                || !other.label.eq_ignore_ascii_case(candidate.label)
+                || !other.distance.is_some_and(|other_d| {
+                    other_d.abs_diff(d) <= 15 && in_range(Some(other_d), || range)
+                })
+            {
+                continue;
+            }
+            let dx = i64::from(candidate.dims[0] - other.dims[0]) * i64::from(w) / 10000;
+            let dy = i64::from(candidate.dims[1] - other.dims[1]) * i64::from(h) / 10000;
+            if dx * dx + dy * dy <= 24 * 24 {
+                *total = total.saturating_add(count);
+                rest[0] = None;
+                break;
+            }
         }
     }
 }
@@ -495,12 +945,18 @@ fn parse(row: &str) -> Option<Row<'_>> {
     let distance = match fields.next() {
         None => None,
         Some(value)
-            if matches!(kind, "player" | "item" | "block" | "chest" | "projectile")
-                && value.bytes().all(|b| b.is_ascii_digit()) =>
+            if matches!(
+                kind,
+                "player" | "mob" | "animal" | "item" | "block" | "chest" | "projectile"
+            ) =>
         {
-            Some(value.parse().ok()?)
+            Some(number(value)?)
         }
         _ => return None,
+    };
+    let detail = match fields.next() {
+        Some(value) => detail(kind, value)?,
+        None => Detail::Basic,
     };
     if fields.next().is_some()
         || label.len() > 48
@@ -513,6 +969,7 @@ fn parse(row: &str) -> Option<Row<'_>> {
         dims,
         label,
         distance,
+        detail,
     })
 }
 
@@ -526,6 +983,174 @@ fn visible_color(color: u32) -> u32 {
         rgb(254, 0, 255)
     } else {
         color
+    }
+}
+
+fn pt(x: i32, y: i32) -> POINT {
+    POINT { x, y }
+}
+
+fn expand(rect: Caja, margin: i32) -> Caja {
+    Caja::nueva(
+        rect.l - margin,
+        rect.t - margin,
+        rect.r + margin,
+        rect.b + margin,
+    )
+}
+
+unsafe fn solid(hdc: HDC, rect: Caja, color: u32) {
+    let brush = CreateSolidBrush(color);
+    FillRect(hdc, &rect.rect(), brush);
+    DeleteObject(brush);
+}
+
+// A color-keyed window cannot blend with the game behind it. An ordered
+// monochrome brush covers a fraction of the pixels, preserving all other pixels.
+unsafe fn density(hdc: HDC, rect: Caja, color: u32, percent: u32) {
+    if percent == 0 {
+        return;
+    }
+    if percent >= 100 {
+        solid(hdc, rect, color);
+        return;
+    }
+    const BAYER: [[u8; 8]; 8] = [
+        [0, 48, 12, 60, 3, 51, 15, 63],
+        [32, 16, 44, 28, 35, 19, 47, 31],
+        [8, 56, 4, 52, 11, 59, 7, 55],
+        [40, 24, 36, 20, 43, 27, 39, 23],
+        [2, 50, 14, 62, 1, 49, 13, 61],
+        [34, 18, 46, 30, 33, 17, 45, 29],
+        [10, 58, 6, 54, 9, 57, 5, 53],
+        [42, 26, 38, 22, 41, 25, 37, 21],
+    ];
+    let threshold = (percent * 64 + 50) / 100;
+    let mut mask = [0u16; 8]; // Monochrome bitmap scanlines are word-aligned.
+    for (y, row) in BAYER.iter().enumerate() {
+        for (x, &order) in row.iter().enumerate() {
+            if u32::from(order) < threshold {
+                mask[y] |= 0x80 >> x;
+            }
+        }
+    }
+    let bitmap = CreateBitmap(8, 8, 1, 1, mask.as_ptr().cast());
+    if bitmap.is_null() {
+        return;
+    }
+    let brush = CreatePatternBrush(bitmap);
+    DeleteObject(bitmap);
+    if brush.is_null() {
+        return;
+    }
+    let old = SelectObject(hdc, brush);
+    // Clear only the covered pixels, then add the chosen color there.
+    let text = SetTextColor(hdc, 0xffffff);
+    let back = SetBkColor(hdc, 0);
+    PatBlt(hdc, rect.l, rect.t, rect.ancho(), rect.alto(), 0x00A000C9);
+    SetTextColor(hdc, 0);
+    SetBkColor(hdc, color);
+    PatBlt(hdc, rect.l, rect.t, rect.ancho(), rect.alto(), 0x00FA0089);
+    SetTextColor(hdc, text);
+    SetBkColor(hdc, back);
+    SelectObject(hdc, old);
+    DeleteObject(brush);
+}
+
+unsafe fn health_bar(hdc: HDC, bounds: Caja, actor: Living<'_>) {
+    let fraction = actor.hp.min(actor.maximum) as f64 / actor.maximum as f64;
+    let height = (fraction * f64::from(bounds.alto())).round() as i32;
+    let x = if bounds.l >= 7 {
+        bounds.l - 6
+    } else {
+        bounds.r + 3
+    };
+    solid(
+        hdc,
+        Caja::nueva(x - 1, bounds.t - 1, x + 4, bounds.b + 1),
+        INK,
+    );
+    if height > 0 {
+        let tint = mezclar_ref(
+            rgb(249, 80, 85),
+            rgb(91, 237, 144),
+            (fraction * 255.0) as u8,
+        );
+        solid(
+            hdc,
+            Caja::nueva(x, bounds.b - height, x + 3, bounds.b),
+            tint,
+        );
+    }
+}
+
+unsafe fn rounded(hdc: HDC, rect: Caja, tint: u32, width: i32, radius: i32) {
+    let old = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    for (color, g) in [(INK, width + 2), (tint, width)] {
+        let pen = CreatePen(PS_SOLID, g, color);
+        let prev = SelectObject(hdc, pen);
+        if radius == 0 {
+            Ellipse(hdc, rect.l, rect.t, rect.r, rect.b);
+        } else {
+            RoundRect(hdc, rect.l, rect.t, rect.r, rect.b, radius, radius);
+        }
+        SelectObject(hdc, prev);
+        DeleteObject(pen);
+    }
+    SelectObject(hdc, old);
+}
+
+unsafe fn actor_frame(hdc: HDC, frame: Caja, tint: u32, width: i32, style: u32) {
+    let Caja { l, t, r, b } = frame;
+    let (w, h) = (frame.ancho(), frame.alto());
+    let g = width.min((w.min(h) / 3).max(1));
+    match style {
+        2 => {
+            // Wireframe icon inside the visible bounds. No world geometry is inferred.
+            let d = (w.min(h) / 5).clamp(2, 13);
+            frame_box(hdc, Caja::nueva(l, t + d, r - d, b), tint, g, false);
+            stroke(
+                hdc,
+                &[
+                    pt(l, t + d),
+                    pt(l + d, t),
+                    pt(r, t),
+                    pt(r, b - d),
+                    pt(r - d, b),
+                ],
+                tint,
+                g,
+            );
+            stroke(hdc, &[pt(r, t), pt(r - d, t + d)], tint, g);
+        }
+        3 => rounded(hdc, frame, tint, g, w.min(h)),
+        4 => {
+            // A schematic only, not a reconstructed pose.
+            let joint = |u: i32, v: i32| pt(l + w * u / 100, t + h * v / 100);
+            let head = (h / 9).min(w / 3).max(2);
+            let x = (l + r) / 2;
+            rounded(
+                hdc,
+                Caja::nueva(x - head, t, x + head, t + 2 * head),
+                tint,
+                g,
+                0,
+            );
+            stroke(hdc, &[pt(x, t + 2 * head), joint(50, 60)], tint, g);
+            stroke(
+                hdc,
+                &[joint(8, 54), joint(22, 30), joint(78, 30), joint(92, 54)],
+                tint,
+                g,
+            );
+            stroke(
+                hdc,
+                &[joint(20, 100), joint(50, 60), joint(80, 100)],
+                tint,
+                g,
+            );
+        }
+        _ => frame_box(hdc, frame, tint, g, style == 1),
     }
 }
 
@@ -586,7 +1211,8 @@ struct Label {
     text: String,
     color: u32,
     font: i32,
-    background: bool,
+    opacity: u32,
+    below: bool,
 }
 
 impl Label {
@@ -596,54 +1222,76 @@ impl Label {
             text,
             color,
             font: 13,
-            background: true,
+            opacity: 100,
+            below: false,
         }
     }
 
     unsafe fn paint(&self, hdc: HDC, w: i32, h: i32, occupied: &mut Vec<Caja>) {
         let font = label_font(self.font);
-        let text = a_utf16(&self.text);
-        let mut measured = SIZE::default();
         let old = SelectObject(hdc, font);
-        GetTextExtentPoint32W(hdc, text.as_ptr(), (text.len() - 1) as i32, &mut measured);
-        SelectObject(hdc, old);
-        let bounds = place_label(
-            self.bounds,
-            measured.cx + 16,
-            measured.cy.max(self.font) + 6,
-            w,
-            h,
-            occupied,
-        );
-        occupied.push(bounds);
-        let caption = Caja::nueva(bounds.l + 5, bounds.t, bounds.r - 5, bounds.b);
-        let format = DT_CENTER | DT_END_ELLIPSIS;
-        if self.background {
-            pintar_relleno(hdc, bounds, 5, rgb(24, 25, 33), INK, 1);
-        } else {
-            for (x, y) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                escribir(
-                    hdc,
-                    &self.text,
-                    Caja::nueva(caption.l + x, caption.t + y, caption.r + x, caption.b + y),
-                    font,
-                    INK,
-                    format,
-                );
-            }
+        let mut width = 0;
+        let mut line_height = self.font;
+        for line in self.text.lines() {
+            let text = a_utf16(line);
+            let mut extent = SIZE::default();
+            GetTextExtentPoint32W(hdc, text.as_ptr(), (text.len() - 1) as i32, &mut extent);
+            width = width.max(extent.cx);
+            line_height = line_height.max(extent.cy);
         }
-        escribir(
-            hdc,
-            &self.text,
-            caption,
-            font,
-            visible_color(self.color),
-            format,
-        );
+        SelectObject(hdc, old);
+        let height = line_height * (self.text.lines().count() as i32) + 6;
+        let bounds = place_label(self.bounds, width + 16, height, w, h, occupied, self.below);
+        occupied.push(bounds);
+        let background = rgb(24, 25, 33);
+        if self.opacity == 100 {
+            pintar_relleno(hdc, bounds, 5, background, INK, 1);
+        } else {
+            density(hdc, bounds, background, self.opacity);
+        }
+        let format = DT_CENTER | DT_END_ELLIPSIS;
+        for (i, line) in self.text.lines().enumerate() {
+            let top = bounds.t + 3 + i as i32 * line_height;
+            if i != 0 && top + line_height > bounds.b {
+                break;
+            }
+            let caption = Caja::nueva(
+                bounds.l + 5,
+                top,
+                bounds.r - 5,
+                (top + line_height).min(bounds.b),
+            );
+            if self.opacity < 100 {
+                for (x, y) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    escribir(
+                        hdc,
+                        line,
+                        Caja::nueva(caption.l + x, caption.t + y, caption.r + x, caption.b + y),
+                        font,
+                        INK,
+                        format,
+                    );
+                }
+            }
+            let tint = if i == 0 {
+                self.color
+            } else {
+                mezclar_ref(self.color, 0xffffff, 125)
+            };
+            escribir(hdc, line, caption, font, visible_color(tint), format);
+        }
     }
 }
 
-fn place_label(anchor: Caja, width: i32, height: i32, w: i32, h: i32, occupied: &[Caja]) -> Caja {
+fn place_label(
+    anchor: Caja,
+    width: i32,
+    height: i32,
+    w: i32,
+    h: i32,
+    occupied: &[Caja],
+    prefer_below: bool,
+) -> Caja {
     let width = width.min(w - 4);
     let height = height.min(h - 4);
     let x = ((anchor.l + anchor.r - width) / 2).clamp(2, w - width - 2);
@@ -651,7 +1299,11 @@ fn place_label(anchor: Caja, width: i32, height: i32, w: i32, h: i32, occupied: 
     let below = anchor.b + 4;
     let mut best = None;
     for step in 0..4 {
-        for y in [above - step * (height + 3), below + step * (height + 3)] {
+        let mut candidates = [above - step * (height + 3), below + step * (height + 3)];
+        if prefer_below {
+            candidates.swap(0, 1);
+        }
+        for y in candidates {
             let y = y.clamp(2, h - height - 2);
             let rect = Caja::nueva(x, y, x + width, y + height);
             let overlap: i64 = occupied
@@ -727,6 +1379,15 @@ mod tests {
         assert!(screen.update(pid + 1, VISUALS, now));
         assert!(screen.frame.is_empty());
         assert_eq!(screen.status(), None);
+        let mut large = format!("{}\nstatus,0,0,0,0,ok\n", crate::bridge::epoch_ms()).into_bytes();
+        large.resize(LIMIT, b' ');
+        assert!(publish(&large));
+        assert!(screen.update(pid, VISUALS, Instant::now()));
+        assert!(screen.frame.len() > 4096);
+        assert_eq!(screen.status(), Some("ok"));
+        assert!(publish(frame.as_bytes()));
+        assert!(screen.update(pid, VISUALS, Instant::now()));
+        assert_eq!(screen.frame, frame.split_once('\n').unwrap().1);
         assert!(!publish(&[1; LIMIT + 1]));
         assert!(parse("player,1,4,5,600,a").is_some());
         for row in [
@@ -735,6 +1396,267 @@ mod tests {
             "ping,-1,0,0,0,12",
         ] {
             assert!(parse(row).is_none());
+        }
+    }
+
+    fn set(cfg: &mut Config, id: &'static str, key: &str, value: u32) {
+        let opt = crate::visuales::opciones(id)
+            .iter()
+            .find(|o| o.clave == key)
+            .unwrap();
+        cfg.visuales.set(id, *opt, value);
+    }
+
+    #[test]
+    fn only_explicitly_visible_names_can_be_expanded() {
+        let row = parse("player,1,2,3,4,Alex,38,16|20|[Team] Alex|Sword+Helmet|Speed|1|1").unwrap();
+        let Detail::Actor(actor) = row.detail else {
+            panic!("missing actor")
+        };
+        let mut cfg = Config::default();
+        let id = "name_tags";
+        for key in ["display", "equipment", "health", "strength", "effects"] {
+            set(&mut cfg, id, key, 1);
+        }
+        let label = row.name_tag(actor, &cfg, INK, Caja::default()).unwrap();
+        assert_eq!(
+            label.text,
+            "[Team] Alex  16/20 HP  STR  3.8 m\nSword · Helmet\nSpeed"
+        );
+        let hidden = Row { label: "", ..row };
+        assert!(hidden.name_tag(actor, &cfg, INK, Caja::default()).is_none());
+        assert_eq!(hidden.name(actor, true), "");
+        set(&mut cfg, "player_esp", "priority", 1);
+        cfg.visuales
+            .set_texto("player_esp", "names", "Alexandra, Steve");
+        assert!(!row.player_allowed(actor, &cfg));
+        cfg.visuales.set_texto("player_esp", "names", "Steve, alex");
+        assert!(row.player_allowed(actor, &cfg));
+        set(&mut cfg, "player_esp", "enemy", 1);
+        assert!(!row.player_allowed(actor, &cfg));
+        let partial = parse("animal,1,2,3,4,Cow,15,||Cow||||").unwrap();
+        let Detail::Actor(cow) = partial.detail else {
+            panic!("missing animal")
+        };
+        assert!(partial.name_tag(cow, &cfg, INK, Caja::default()).is_none());
+        set(&mut cfg, id, "animals", 1);
+        assert_eq!(
+            partial
+                .name_tag(cow, &cfg, INK, Caja::default())
+                .unwrap()
+                .text,
+            "Cow  1.5 m"
+        );
+        assert!(parse("mob,1,2,3,4,Zombie,44,10|20|||||").is_some());
+    }
+
+    #[test]
+    fn name_tag_groups_have_independent_fields_and_ranges() {
+        let mut cfg = Config::default();
+        let id = "name_tags";
+        let player = parse("player,5000,5000,1200,200,Alex,80,16|20|Alex|Sword|Speed|0|1").unwrap();
+        let mob = Row {
+            kind: "mob",
+            label: "Zombie",
+            ..player
+        };
+        let animal = Row {
+            kind: "animal",
+            label: "Cow",
+            ..player
+        };
+        let Detail::Actor(actor) = player.detail else {
+            panic!("missing metadata")
+        };
+        let tag = |r: Row<'_>, cfg: &Config| {
+            r.name_tag(actor, cfg, INK, Caja::default())
+                .map(|label| label.text)
+        };
+        for key in [
+            "animals",
+            "mobs",
+            "health",
+            "effects",
+            "equipment",
+            "strength",
+        ] {
+            set(&mut cfg, id, key, 1);
+        }
+        set(&mut cfg, id, "range", 4);
+        set(&mut cfg, id, "animal_range", 8);
+        set(&mut cfg, id, "mob_range", 7);
+        assert_eq!(tag(player, &cfg), None);
+        assert_eq!(tag(mob, &cfg), None);
+        assert_eq!(tag(animal, &cfg).as_deref(), Some("Cow  8.0 m"));
+        set(&mut cfg, id, "mob_range", 8);
+        set(&mut cfg, id, "mob_health", 1);
+        set(&mut cfg, id, "mob_distance", 0);
+        set(&mut cfg, id, "animal_effects", 1);
+        assert_eq!(tag(mob, &cfg).as_deref(), Some("Zombie  16/20 HP"));
+        assert_eq!(tag(animal, &cfg).as_deref(), Some("Cow  8.0 m\nSpeed"));
+        set(&mut cfg, id, "animal_health", 1);
+        set(&mut cfg, id, "animal_distance", 0);
+        set(&mut cfg, id, "mob_effects", 1);
+        set(&mut cfg, id, "range", 64);
+        assert_eq!(tag(animal, &cfg).as_deref(), Some("Cow  16/20 HP\nSpeed"));
+        assert_eq!(tag(mob, &cfg).as_deref(), Some("Zombie  16/20 HP\nSpeed"));
+        assert_eq!(
+            tag(player, &cfg).as_deref(),
+            Some("Alex  16/20 HP  STR  8.0 m\nSword\nSpeed")
+        );
+        set(&mut cfg, id, "animals", 0);
+        assert_eq!(tag(animal, &cfg), None);
+        assert!(tag(mob, &cfg).is_some());
+        set(&mut cfg, id, "mobs", 0);
+        assert_eq!(tag(mob, &cfg), None);
+    }
+
+    #[test]
+    fn option_previews_use_the_edited_type() {
+        for (key, expected) in [
+            ("mobs", "mob"),
+            ("mob_range", "mob"),
+            ("animals", "animal"),
+            ("animal_health", "animal"),
+            ("players", "player"),
+            ("effects", "player"),
+        ] {
+            let sample = Screen::preview_for("name_tags", key);
+            assert_eq!(parse(&sample.frame).unwrap().kind, expected);
+            assert_eq!(sample.mask, modules::extension("name_tags"));
+        }
+        for kind in [
+            "chest",
+            "trapped",
+            "ender",
+            "hopper",
+            "furnace",
+            "dispenser",
+            "dropper",
+        ] {
+            for key in [kind.to_owned(), format!("{kind}_color")] {
+                let sample = Screen::preview_for("chest_esp", &key);
+                assert!(
+                    matches!(parse(&sample.frame).unwrap().detail,Detail::Storage{kind:actual,..} if actual==kind)
+                );
+            }
+        }
+        for kind in [
+            "arrow",
+            "pearl",
+            "potion",
+            "egg",
+            "snowball",
+            "fireball",
+            "uncommon_color",
+        ] {
+            let wanted = if kind == "uncommon_color" {
+                "potion"
+            } else {
+                kind
+            };
+            let sample = Screen::preview_for("indicators", kind);
+            assert_eq!(
+                parse(&sample.frame).unwrap().detail,
+                Detail::Projectile {
+                    kind: wanted,
+                    level: 2
+                }
+            );
+        }
+        assert_eq!(
+            Screen::preview_for("pointers", "radius").frame,
+            Screen::preview("pointers").frame
+        );
+    }
+
+    #[test]
+    fn player_flags_are_optional_and_each_module_respects_its_filters() {
+        let mut cfg = Config::default();
+        let row = parse("player,1,2,3,4,Alex,30,12|20|Alex|||0|0|2").unwrap();
+        let Detail::Actor(friend) = row.detail else {
+            panic!("missing friend")
+        };
+        assert!(friend.friend() && !friend.bot());
+        let id = "player_esp";
+        set(&mut cfg, id, "priority", 1);
+        assert!(row.player_allowed(friend, &cfg));
+        set(&mut cfg, id, "listed", 1);
+        assert!(!row.player_allowed(friend, &cfg));
+        cfg.visuales.set_texto(id, "names", "Alex");
+        assert!(row.player_allowed(friend, &cfg));
+        set(&mut cfg, id, "enemy", 1);
+        assert!(!row.player_allowed(friend, &cfg));
+        let bot = Living { flags: 1, ..friend };
+        set(&mut cfg, id, "hide_bots", 1);
+        assert!(!row.player_allowed(bot, &cfg));
+        set(&mut cfg, "name_tags", "hide_bots", 0);
+        assert!(row.name_tag(bot, &cfg, INK, Caja::default()).is_some());
+        set(&mut cfg, "name_tags", "hide_bots", 1);
+        assert!(row.name_tag(bot, &cfg, INK, Caja::default()).is_none());
+        assert!(parse("player,1,2,3,4,Alex,30,12|20|Alex|||0|0|3").is_some());
+        assert!(parse("player,1,2,3,4,Alex,30,12|20|Alex|||0|0|4").is_none());
+        assert!(parse("mob,1,2,3,4,Alex,30,12|20|Alex|||0|0|1").is_none());
+        for module in ["name_tags", "item_esp"] {
+            set(&mut cfg, module, "auto_scale", 1);
+            let base = scaled_size(&cfg, module, None);
+            let near = scaled_size(&cfg, module, Some(20));
+            let far = scaled_size(&cfg, module, Some(600));
+            assert!(base <= near && near < far && far <= 20);
+        }
+    }
+
+    #[test]
+    fn group_only_nearby_matching_items_inside_range() {
+        let mut rows = [
+            parse("item,5000,5000,200,200,Apple,40,260|4"),
+            parse("item,5010,5050,200,200,Apple,43,260|3"),
+            parse("item,8000,5000,200,200,Apple,41,260|1"),
+            parse("item,5000,5000,200,200,Apple,121,260|2"),
+            parse("item,5000,5000,200,200,Apple,51,260|5"),
+            parse("item,5000,5000,200,200,Diamond,40,264|1"),
+        ];
+        group_items(&mut rows, 1280, 720, 5);
+        assert_eq!(rows[0].unwrap().detail, Detail::Item { id: 260, count: 7 });
+        assert!(rows[1].is_none());
+        assert!(rows[2..].iter().all(Option::is_some));
+        let mut cfg = Config::default();
+        set(&mut cfg, "item_esp", "whitelist", 1);
+        assert!(!rows[0].unwrap().item_allowed(&cfg));
+        cfg.visuales.set_texto("item_esp", "allowed", "264, apple");
+        assert!(rows[0].unwrap().item_allowed(&cfg));
+        assert!(rows[5].unwrap().item_allowed(&cfg));
+    }
+
+    #[test]
+    fn extended_fields_are_typed_and_bounded() {
+        assert_eq!(
+            parse("chest,1,2,3,4,Trapped,40,trapped|1").unwrap().detail,
+            Detail::Storage {
+                kind: "trapped",
+                open: true
+            }
+        );
+        assert_eq!(
+            parse("projectile,1,2,3,4,Incoming,40,arrow|2")
+                .unwrap()
+                .detail,
+            Detail::Projectile {
+                kind: "arrow",
+                level: 2
+            }
+        );
+        for invalid in [
+            "item,1,2,3,4,Apple,40,260|0",
+            "chest,1,2,3,4,Trap,40,other|1",
+            "chest,1,2,3,4,Chest,40,chest|2",
+            "projectile,1,2,3,4,Visible,40,arrow|3",
+            "player,1,2,3,4,Alex,41,16|20|Name|||0|1|extra",
+            "player,1,2,3,4,Alex,41,16|20|Name|||0|1,extra",
+            "player,1,2,3,4,Alex,41,16|20|Name\t|||0|1",
+            "block,1,2,3,4,Stone,52,54|1",
+        ] {
+            assert!(parse(invalid).is_none(), "{invalid}");
         }
     }
 
@@ -774,10 +1696,10 @@ mod tests {
         assert_eq!(Screen::sample(&frame).status(), Some("projection"));
         assert_eq!(Screen::sample(&markers).status(), None);
         let anchor = Caja::nueva(110, 80, 160, 140);
-        let first = place_label(anchor, 120, 23, 250, 200, &[]);
-        let second = place_label(anchor, 120, 23, 250, 200, &[first]);
+        let first = place_label(anchor, 120, 23, 250, 200, &[], false);
+        let second = place_label(anchor, 120, 23, 250, 200, &[first], false);
         assert!(!first.solapa(second));
-        let small = place_label(anchor, 180, 32, 60, 25, &[]);
+        let small = place_label(anchor, 180, 32, 60, 25, &[], false);
         assert!(small.l >= 0 && small.r <= 60 && small.t >= 0 && small.b <= 25);
         assert_ne!(visible_color(rgb(255, 0, 255)), rgb(255, 0, 255));
     }
@@ -807,6 +1729,25 @@ mod tests {
             assert!(!image.is_null());
             let old = SelectObject(dc, image);
             let count = (w * h) as usize;
+            std::ptr::write_bytes(data.cast::<u32>(), 0, count);
+            density(dc, Caja::nueva(0, 0, 8, 8), rgb(255, 0, 0), 25);
+            GdiFlush();
+            let pixels = std::slice::from_raw_parts(data.cast::<u32>(), count);
+            assert_eq!(
+                pixels.iter().filter(|&&p| p & 0xffffff == 0xff0000).count(),
+                16
+            );
+            assert_eq!(pixels.iter().filter(|&&p| p != 0).count(), 16);
+            let mut samples = Vec::<Vec<u32>>::new();
+            for style in 0..5 {
+                std::ptr::write_bytes(data.cast::<u32>(), 0, count);
+                actor_frame(dc, Caja::nueva(60, 8, 92, 62), palette.acento, 2, style);
+                GdiFlush();
+                let pixels = std::slice::from_raw_parts(data.cast::<u32>(), count);
+                assert!(pixels.iter().any(|&v| v != 0));
+                assert!(!samples.iter().any(|earlier| earlier == pixels));
+                samples.push(pixels.to_vec());
+            }
             for &id in modules::EXTENSIONES
                 .iter()
                 .filter(|&&id| modules::extension(id) & VISUALS != 0)

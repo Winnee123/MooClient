@@ -229,7 +229,7 @@ pub fn layout_modulos_pagina(
 ) -> ModulosPagina {
     if let Some(m) = seleccion
         .and_then(|i| MODULOS.get(i))
-        .filter(|m| m.categoria == categoria && m.id != "gui")
+        .filter(|m| m.categoria == categoria)
     {
         return layout_detalle(lp.contenido, m.id, cfg, ritmo, scroll);
     }
@@ -475,9 +475,9 @@ pub fn hit_test_menu(
         if mp.volver.contiene(x, y) {
             return Some(Hover::Volver);
         }
-        if let Some(i) =
-            seleccion.filter(|&i| mp.interruptor.contiene(x, y) && cfg.modulo_disponible(i))
-        {
+        if let Some(i) = seleccion.filter(|&i| {
+            mp.interruptor.contiene(x, y) && cfg.modulo_disponible(i) && MODULOS[i].id != "gui"
+        }) {
             return Some(Hover::InterruptorModulo(i));
         }
         for (i, caja) in mp.ritmo.iter().enumerate() {

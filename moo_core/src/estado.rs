@@ -48,6 +48,7 @@ pub struct Estado {
     pub scroll_lista: usize,
     pub arrastre: Option<ArrastreHud>,
     pub slider: Option<u8>,
+    pub edicion: Option<crate::visuales::Edicion>,
     pub capturando_tecla_auto_clicker: bool,
     pub visible: bool,
     pub geometria: (i32, i32, i32, i32),
@@ -73,6 +74,7 @@ impl Estado {
             scroll_lista: 0,
             arrastre: None,
             slider: None,
+            edicion: None,
             capturando_tecla_auto_clicker: false,
             visible: false,
             geometria: (0, 0, 0, 0),
@@ -126,6 +128,7 @@ pub struct EfectoClic {
 /// Deja el menú abierto y termina cualquier interacción pendiente.
 /// Devuelve true si los cambios todavía necesitan guardarse.
 pub fn volver_al_panel(st: &mut Estado) -> bool {
+    st.edicion = None;
     st.editando_hud = false;
     st.cancelar_captura_auto_clicker();
     st.hover = None;
@@ -136,6 +139,7 @@ pub fn volver_al_panel(st: &mut Estado) -> bool {
 /// Regresa a la lista desde los ajustes y recupera su posición de desplazamiento.
 /// Devuelve false si la lista ya estaba visible.
 pub fn volver_a_lista(st: &mut Estado) -> bool {
+    st.edicion = None;
     if st.modulo_seleccionado.take().is_none() {
         return false;
     }
@@ -184,6 +188,16 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
     // El panel tiene prioridad en su área. En el editor queda oculta
     // toda la interfaz salvo los elementos del HUD.
     if st.editando_hud || !lp.panel.contiene(x, y) {
+        if st.editando_hud {
+            if let Some(indice) = crate::hud::modulo_bajo_cursor(w, h, &st.config, x, y) {
+                if st.config.modulo_activo(indice) {
+                    st.config.alternar_modulo(indice);
+                    st.hover = Some(Hover::InterruptorModulo(indice));
+                    efecto.guardar = true;
+                    return efecto;
+                }
+            }
+        }
         if let Some(elemento) = hud_bajo_cursor(w, h, &st.config, x, y).filter(|&e| {
             st.editando_hud || !lp.panel.solapa(caja_elemento_hud(e, w, h, &st.config))
         }) {
@@ -366,7 +380,27 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
                 return efecto;
             };
             let canal = SLIDER_VISUAL_BASE + i as u8;
-            if matches!(op.tipo, crate::visuales::Control::Barra(..)) {
+            use crate::visuales::{Control, Edicion};
+            let custom = matches!(op.tipo, Control::Color) && {
+                let pagina = layout_modulos_pagina(
+                    &lp,
+                    st.pestana,
+                    st.scroll,
+                    Some(indice),
+                    &st.config,
+                    false,
+                );
+                op.valor_x(pagina.visuales[i], x) == PALETA.len() as u32
+            };
+            if custom || matches!(op.tipo, Control::Texto(..)) {
+                st.edicion = Some(Edicion::nueva(
+                    id,
+                    i,
+                    op,
+                    &st.config.visuales,
+                    st.config.acento.colorref(),
+                ));
+            } else if matches!(op.tipo, Control::Barra(..)) {
                 st.slider = Some(canal);
                 actualizar_slider(st, canal, &lp, x);
             } else {
@@ -417,14 +451,6 @@ pub fn clic_derecho(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> bool {
         _ => return false,
     };
     let id = crate::modules::MODULOS[indice].id;
-    if id == "gui" {
-        st.pestana = Categoria::Hud;
-        st.hover = None;
-        st.scroll = 0;
-        st.scroll_lista = 0;
-        st.ritmo = false;
-        return true;
-    }
     st.cursor = (x, y);
     st.capturando_tecla_auto_clicker = false;
     st.slider = None;
@@ -454,6 +480,11 @@ fn actualizar_slider(st: &mut Estado, canal: u8, lp: &crate::panel::PanelLayout,
         let Some(&fila) = mp.visuales.get(i) else {
             return false;
         };
+        if matches!(op.clave, "watermark" | "keystrokes") {
+            st.config
+                .alternar_hud(if op.clave == "watermark" { 0 } else { 2 });
+            return true;
+        }
         let valor = if matches!(op.tipo, crate::visuales::Control::Switch) {
             u32::from(!st.config.visuales.on(id, op.clave))
         } else {

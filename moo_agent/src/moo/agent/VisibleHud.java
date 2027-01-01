@@ -24,6 +24,10 @@ final class VisibleHud {
     private String status = "ok";
 
     VisibleHud(Class<?> minecraft, Class<?> player) {
+        this(minecraft, player, null);
+    }
+
+    VisibleHud(Class<?> minecraft, Class<?> player, TargetRules rules) {
         try {
             ping = new Ping(player);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unsupported) {
@@ -35,12 +39,12 @@ final class VisibleHud {
             return;
         }
         try {
-            entities = new Entities(minecraft, player, view);
+            entities = new Entities(minecraft, player, view, rules);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unsupported) {
             // Leave the independent trajectory preview available.
         }
         try {
-            trajectory = new Trajectory(player);
+            trajectory = new Trajectory(player, view);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unsupported) {
             // No item mappings on this version.
         }
@@ -63,6 +67,10 @@ final class VisibleHud {
     }
 
     String frame(Object minecraft, Object player, int enabled) {
+        return frame(minecraft, player, enabled, false);
+    }
+
+    String frame(Object minecraft, Object player, int enabled, boolean ghostBow) {
         status = "ok";
         enabled &= supported();
         if (enabled == 0) return "";
@@ -95,9 +103,9 @@ final class VisibleHud {
             return rows.data.toString();
         }
         Object target = null;
-        if ((enabled & BLOCK_ESP) != 0) {
+        if ((enabled & (BLOCK_ESP | CHEST_ESP)) != 0) {
             try {
-                target = blocks.target(view, camera, minecraft, rows);
+                target = blocks.target(view, camera, minecraft, rows, (enabled & BLOCK_ESP) == 0);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                 status = "blocks";
             }
@@ -111,7 +119,7 @@ final class VisibleHud {
         }
         if ((enabled & TRAJECTORIES) != 0) {
             try {
-                trajectory.emit(view, camera, player, rows);
+                trajectory.emit(view, camera, player, rows, ghostBow);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                 status = "path";
             }
@@ -131,11 +139,17 @@ final class VisibleHud {
         }
 
         void add(String type, double x, double y, double width, double height, String label, double distance) {
+            add(type, x, y, width, height, label, distance, "");
+        }
+
+        void add(String type, double x, double y, double width, double height, String label, double distance,
+                 String extra) {
             if (count >= 48) return;
             data.append(type).append(',').append(Math.round(x * 10000)).append(',')
                     .append(Math.round(y * 10000)).append(',').append(Math.round(width * 10000))
                     .append(',').append(Math.round(height * 10000)).append(',').append(label);
             if (distance >= 0) data.append(',').append(Math.round(distance * 10));
+            if (!extra.isEmpty()) data.append(',').append(extra);
             data.append('\n');
             count++;
         }
@@ -271,13 +285,17 @@ final class VisibleHud {
 
     private static final class Entities {
         final Class<?> playerClass;
+        final HudDetails details;
+        final TargetRules rules;
         final Field list, width, height, lastX, lastY, lastZ, vx, vy, vz;
         final Method alive, invisible, hidden, spectator, sneaking, seen, inRange, name;
         Field players;
         Method manager, renderer, showName;
 
-        Entities(Class<?> mc, Class<?> player, View view) throws ReflectiveOperationException {
+        Entities(Class<?> mc, Class<?> player, View view, TargetRules rules) throws ReflectiveOperationException {
+            this.rules = rules;
             Class<?> entity = view.x.getDeclaringClass();
+            details = new HudDetails(player, entity);
             playerClass = method(player, "getTeam", "bO").getDeclaringClass();
             list = field(view.world.getType(), List.class, "loadedEntityList", "f");
             try {
@@ -323,7 +341,8 @@ final class VisibleHud {
                     List<?> people = (List<?>) players.get(c.world);
                     if (people != null && !people.isEmpty()) {
                         collect(people, view, c, mc, local, flags & PLAYERS, rows, scan);
-                        flags &= ~PLAYERS;
+                        scan.playersCollected = true;
+                        flags &= ~(PLAYER_ESP | POINTERS);
                     }
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                     scan.failed = true;
@@ -340,7 +359,7 @@ final class VisibleHud {
         }
 
         private static final class Scan {
-            boolean failed;
+            boolean failed, playersCollected;
             int checks;
         }
 
@@ -360,12 +379,13 @@ final class VisibleHud {
         private void mark(Object entity, View view, Camera c, Object mc, Object local, int flags,
                           Rows rows, Scan scan) throws ReflectiveOperationException {
             boolean player = playerClass.isInstance(entity);
-            if (player && (flags & PLAYERS) == 0) return;
-            if (!player && (flags & (ITEM_ESP | INDICATORS)) == 0) return;
-            String kind = player ? "player" : kind(entity.getClass().getSimpleName());
+            if (player && (scan.playersCollected || (flags & PLAYERS) == 0)) return;
+            if (!player && (flags & (ITEM_ESP | INDICATORS | NAME_TAGS)) == 0) return;
+            String kind = player ? "player" : kind(entity.getClass());
             if (kind == null) return;
-            boolean projectile = kind.equals("projectile");
-            if (!player && (flags & (projectile ? INDICATORS : ITEM_ESP)) == 0) return;
+            boolean creature = kind.equals("mob") || kind.equals("animal");
+            boolean item = kind.equals("item");
+            if (!player && (flags & (creature ? NAME_TAGS : item ? ITEM_ESP : INDICATORS)) == 0) return;
             double w = width.getFloat(entity), h = height.getFloat(entity);
             double dx = mix(lastX, view.x, entity, c.partial) - c.x;
             double dy = mix(lastY, view.y, entity, c.partial) + h * 0.5 - c.y;
@@ -373,7 +393,6 @@ final class VisibleHud {
             double distanceSq = dx * dx + dy * dy + dz * dz;
             if (!(w > 0 && w <= 8 && h > 0 && h <= 8 && distanceSq <= 64 * 64)
                     || !c.project(dx, dy, dz)) return;
-            if (projectile && !incoming(entity, dx, dy, dz, distanceSq)) return;
             if (!(Boolean) alive.invoke(entity) || (Boolean) invisible.invoke(entity)
                     || (Boolean) hidden.invoke(entity, local) || !(Boolean) inRange.invoke(entity, distanceSq)
                     || (player && (Boolean) spectator.invoke(entity))) return;
@@ -382,20 +401,30 @@ final class VisibleHud {
             Object center = view.vector.newInstance(c.x + dx, c.y + dy, c.z + dz);
             if (!view.clear(c, c.origin, center)) return;
 
-            String label = projectile ? "Incoming" : player ? "Player" : "Item";
-            if (player && (flags & NAME_TAGS) != 0) {
-                label = "";
+            String label = "", extra = "";
+            if (creature || player && (flags & (NAME_TAGS | PLAYER_ESP)) != 0) {
                 try {
-                    Object render = renderer.invoke(manager.invoke(mc), entity);
+                    Object render = showName == null ? null : renderer.invoke(manager.invoke(mc), entity);
                     if (render != null && !(Boolean) sneaking.invoke(entity) && (Boolean) showName.invoke(render, entity)) {
-                        label = clean((String) name.invoke(entity), "Player");
+                        label = clean((String) name.invoke(entity), player ? "Player" : "Entity");
+                        extra = details.living(local, entity);
                     }
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                     scan.failed = true;
                 }
-                if (label.isEmpty() && (flags & (PLAYER_ESP | POINTERS)) == 0) return;
-            } else if (!projectile && !player) {
-                label = clean((String) name.invoke(entity), label);
+                if (label.isEmpty() && (creature || (flags & (PLAYER_ESP | POINTERS)) == 0)) return;
+            } else if (item) {
+                label = clean((String) name.invoke(entity), "Item");
+                extra = HudDetails.drop(entity);
+            } else if (!player) {
+                int level = threat(entity, dx, dy, dz, distanceSq);
+                extra = kind + "|" + level;
+                label = level == 0 ? "Visible" : "Incoming";
+                kind = "projectile";
+            }
+            if (player && rules != null) {
+                int filter = rules.hudFlags(entity);
+                if (filter >= 0) extra = (extra.isEmpty() ? "||||||" : extra) + "|" + filter;
             }
             // Screen-facing bounds, clipped to the viewport.
             double halfW = w * c.scaleX / (2 * c.depth);
@@ -403,27 +432,38 @@ final class VisibleHud {
             double left = Math.max(0, c.screenX - halfW), right = Math.min(1, c.screenX + halfW);
             double top = Math.max(0, c.screenY - halfH), bottom = Math.min(1, c.screenY + halfH);
             rows.add(kind, (left + right) / 2, (top + bottom) / 2,
-                    right - left, bottom - top, label, Math.sqrt(distanceSq));
+                    right - left, bottom - top, label, Math.sqrt(distanceSq), extra);
         }
 
-        private boolean incoming(Object entity, double dx, double dy, double dz, double distanceSq)
+        private int threat(Object entity, double dx, double dy, double dz, double distanceSq)
                 throws IllegalAccessException {
             double x = vx.getDouble(entity), y = vy.getDouble(entity), z = vz.getDouble(entity);
             double speedSq = x * x + y * y + z * z;
-            if (!(speedSq > 0.001)) return false;
+            if (!(speedSq > 0.001)) return 0;
             double ticks = -(dx * x + dy * y + dz * z) / speedSq;
-            return ticks > 0 && ticks <= 20 && distanceSq - ticks * ticks * speedSq <= 9;
+            if (!(ticks > 0 && ticks <= 20)) return 0;
+            double missSq = distanceSq - ticks * ticks * speedSq;
+            return missSq <= 1 ? 2 : missSq <= 9 ? 1 : 0;
         }
 
-        private static String kind(String type) {
-            switch (type) {
-                case "uz": case "EntityItem": return "item";
-                case "wq": case "EntityArrow": case "wx": case "EntitySnowball":
-                case "wu": case "EntityLargeFireball": case "ww": case "EntitySmallFireball":
-                case "xa": case "EntityEnderPearl": case "xc": case "EntityPotion":
-                case "xd": case "EntityWitherSkull": return "projectile";
-                default: return null;
+        private static String kind(Class<?> type) {
+            for (Class<?> base = type; base != null; base = base.getSuperclass()) {
+                switch (base.getSimpleName()) {
+                    case "tm": case "EntityAnimal": case "tz": case "EntityWaterMob":
+                    case "tj": case "EntityAmbientCreature": return "animal";
+                    case "vv": case "EntityMob": return "mob";
+                    case "uz": case "EntityItem": return "item";
+                    case "wq": case "EntityArrow": return "arrow";
+                    case "wx": case "EntitySnowball": return "snowball";
+                    case "wz": case "EntityEgg": return "egg";
+                    case "wu": case "EntityLargeFireball": case "ww": case "EntitySmallFireball":
+                    case "xd": case "EntityWitherSkull": return "fireball";
+                    case "xa": case "EntityEnderPearl": return "pearl";
+                    case "xc": case "EntityPotion": return "potion";
+                    default: break;
+                }
             }
+            return null;
         }
 
         private static String clean(String original, String fallback) {
@@ -468,33 +508,59 @@ final class VisibleHud {
             return kind != null && "BLOCK".equals(kind.name()) ? position.invoke(hit) : null;
         }
 
-        Object target(View view, Camera c, Object mc, Rows rows) throws ReflectiveOperationException {
+        Object target(View view, Camera c, Object mc, Rows rows, boolean containerOnly) throws ReflectiveOperationException {
             Object pos = hitPos(hover.get(mc));
             if (pos == null) return null;
-            return mark(view, c, pos, false, rows) ? pos : null;
+            return mark(view, c, pos, containerOnly, null, rows) ? pos : null;
         }
 
-        boolean mark(View view, Camera c, Object pos, boolean chest, Rows rows) throws ReflectiveOperationException {
-            double size = chest ? 0.875 : 1;
+        boolean mark(View view, Camera c, Object pos, boolean chest, Object tile, Rows rows)
+                throws ReflectiveOperationException {
+            double size = tile == null ? 1 : 0.875;
             double dx = (Integer) x.invoke(pos) + 0.5 - c.x;
             double dy = (Integer) y.invoke(pos) + size / 2 - c.y;
             double dz = (Integer) z.invoke(pos) + 0.5 - c.z;
             double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (distance > (chest ? 32 : 6) || !c.project(dx, dy, dz)) return false;
-            Object end = chest ? view.vector.newInstance(c.x + dx, c.y + dy, c.z + dz)
+            if (distance > (tile == null ? 6 : 32) || !c.project(dx, dy, dz)) return false;
+            Object end = tile != null ? view.vector.newInstance(c.x + dx, c.y + dy, c.z + dz)
                     : view.vector.newInstance(c.x - c.sy * c.cp * 6, c.y - c.sp * 6, c.z + c.cy * c.cp * 6);
             if (!pos.equals(hitPos(view.trace.invoke(c.world, c.origin, end)))) return false;
             // Only ask for the block at the confirmed, unobstructed hit.
             Object visible = block.invoke(state.invoke(c.world, pos));
             int blockId = (Integer) id.invoke(null, visible);
-            if (blockId <= 0 || chest && blockId != 54) return false;
-            String label = chest ? "Chest" : Entities.clean((String) name.invoke(visible), "Block");
+            if (blockId <= 0) return false;
+            String extra = "";
+            String label;
+            if (chest) {
+                String type = container(blockId);
+                if (type == null) return false;
+                // Animated chests must also be on the render list. Ordinary
+                // block models can instead qualify by a direct crosshair hit.
+                if (tile == null && (blockId == 54 || blockId == 146 || blockId == 130)) return false;
+                label = Character.toUpperCase(type.charAt(0)) + type.substring(1);
+                extra = type + "|" + (HudDetails.open(tile, type) ? "1" : "0");
+            } else {
+                label = Entities.clean((String) name.invoke(visible), "Block");
+            }
             double halfW = c.scaleX * size / (2 * c.depth), halfH = c.scaleY * size / (2 * c.depth);
             double left = Math.max(0, c.screenX - halfW), right = Math.min(1, c.screenX + halfW);
             double top = Math.max(0, c.screenY - halfH), bottom = Math.min(1, c.screenY + halfH);
             rows.add(chest ? "chest" : "block", (left + right) / 2, (top + bottom) / 2,
-                    right - left, bottom - top, label, distance);
+                    right - left, bottom - top, label, distance, extra);
             return true;
+        }
+
+        private static String container(int id) {
+            switch (id) {
+                case 54: return "chest";
+                case 146: return "trapped";
+                case 130: return "ender";
+                case 154: return "hopper";
+                case 61: case 62: return "furnace";
+                case 23: return "dispenser";
+                case 158: return "dropper";
+                default: return null;
+            }
         }
     }
 
@@ -535,12 +601,17 @@ final class VisibleHud {
                     if (--budget < 0 || checked >= 16 || rows.count >= 48) return;
                     if (tile == null) continue;
                     String name = tile.getClass().getSimpleName();
-                    if (!("TileEntityChest".equals(name) || "aky".equals(name))) continue;
+                    switch (name) {
+                        case "TileEntityChest": case "aky": case "TileEntityEnderChest": case "alf":
+                        case "TileEntityHopper": case "alj": case "TileEntityFurnace": case "alh":
+                        case "TileEntityDispenser": case "alc": case "TileEntityDropper": case "ald": break;
+                        default: continue;
+                    }
                     if ((Boolean) invalid.invoke(tile) || world.invoke(tile) != c.world) continue;
                     Object location = pos.invoke(tile);
                     if (location == null || location.equals(target)) continue;
                     checked++;
-                    blocks.mark(view, c, location, true, rows);
+                    blocks.mark(view, c, location, true, tile, rows);
                 }
             }
         }
@@ -549,8 +620,9 @@ final class VisibleHud {
     /** Airborne estimate only. Stop at the first block or occluded sample. */
     private static final class Trajectory {
         final Method held, item, id, using, duration;
+        private Impact impact;
 
-        Trajectory(Class<?> player) throws ReflectiveOperationException {
+        Trajectory(Class<?> player, View view) throws ReflectiveOperationException {
             held = method(player, "getCurrentEquippedItem", "bZ");
             item = method(held.getReturnType(), "getItem", "b");
             id = method(item.getReturnType(), "getIdFromItem", "b", item.getReturnType());
@@ -559,16 +631,22 @@ final class VisibleHud {
             if (id.getReturnType() != int.class || duration.getReturnType() != int.class) {
                 throw new NoSuchMethodException();
             }
+            try {
+                impact = new Impact(view.trace.getReturnType());
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                // A missing hit vector only prevents the final target marker.
+            }
         }
 
-        void emit(View view, Camera c, Object player, Rows rows) throws ReflectiveOperationException {
+        void emit(View view, Camera c, Object player, Rows rows, boolean ghostBow) throws ReflectiveOperationException {
             Object stack = held.invoke(player);
             if (stack == null) return;
             int type = (Integer) id.invoke(null, item.invoke(stack));
             double speed = 1.5, gravity = 0.03;
             if (type == 261) {
-                if (using.invoke(player) != stack) return;
-                double charge = (Integer) duration.invoke(player) / 20.0;
+                boolean drawing = using.invoke(player) == stack;
+                if (!drawing && !ghostBow) return;
+                double charge = drawing ? (Integer) duration.invoke(player) / 20.0 : 1;
                 charge = Math.min(1, (charge * charge + 2 * charge) / 3);
                 if (charge < 0.1) return;
                 speed = 3 * charge;
@@ -585,13 +663,55 @@ final class VisibleHud {
                 z += vz;
                 if (!c.project(x, y, z)) break;
                 Object end = view.vector.newInstance(c.x + x, c.y + y, c.z + z);
-                if (!view.clear(c, start, end) || !view.clear(c, c.origin, end)) break;
-                rows.add("point", c.screenX, c.screenY, 0, 0, "0");
+                Object collision = view.trace.invoke(c.world, start, end);
+                if (collision != null) {
+                    if (impact != null) impact.emit(view, c, collision, rows);
+                    break;
+                }
+                if (!view.clear(c, c.origin, end)) break;
+                rows.add("point", c.screenX, c.screenY, 0, 0, i == 0 ? "aim" : "0");
                 start = end;
                 vx *= 0.99;
                 vy = vy * 0.99 - gravity;
                 vz *= 0.99;
             }
+        }
+    }
+
+    /** The camera must hit the exact same visible surface as the simulated segment. */
+    static final class Impact {
+        private final Field type, side, hit, x, y, z;
+        private final Method position;
+
+        Impact(Class<?> result) throws ReflectiveOperationException {
+            type = field(result, Enum.class, "typeOfHit", "a");
+            side = field(result, null, "sideHit", "b");
+            hit = field(result, null, "hitVec", "c");
+            position = method(result, "getBlockPos", "a");
+            x = field(hit.getType(), double.class, "xCoord", "a");
+            y = field(hit.getType(), double.class, "yCoord", "b");
+            z = field(hit.getType(), double.class, "zCoord", "c");
+        }
+
+        void emit(View view, Camera c, Object collision, Rows rows) throws ReflectiveOperationException {
+            if (!block(collision)) return;
+            Object point = hit.get(collision);
+            double dx = x.getDouble(point) - c.x, dy = y.getDouble(point) - c.y, dz = z.getDouble(point) - c.z;
+            if (!c.project(dx, dy, dz)) return;
+            Object end = view.vector.newInstance(c.x + dx * 1.0001, c.y + dy * 1.0001, c.z + dz * 1.0001);
+            Object direct = view.trace.invoke(c.world, c.origin, end);
+            if (!block(direct) || side.get(collision) != side.get(direct)
+                    || !position.invoke(collision).equals(position.invoke(direct))) return;
+            Object sample = hit.get(direct);
+            if (Math.abs(x.getDouble(sample) - x.getDouble(point)) > 0.001
+                    || Math.abs(y.getDouble(sample) - y.getDouble(point)) > 0.001
+                    || Math.abs(z.getDouble(sample) - z.getDouble(point)) > 0.001) return;
+            rows.add("point", c.screenX, c.screenY, 0, 0, "target");
+        }
+
+        private boolean block(Object result) throws ReflectiveOperationException {
+            return result != null && type.get(result) != null && "BLOCK".equals(((Enum<?>) type.get(result)).name())
+                    && side.get(result) != null && hit.get(result) != null && position.invoke(result) != null;
         }
     }
 
@@ -601,7 +721,7 @@ final class VisibleHud {
         return a + (b - a) * t;
     }
 
-    private static Field field(Class<?> owner, Class<?> expected, String... names) throws NoSuchFieldException {
+    static Field field(Class<?> owner, Class<?> expected, String... names) throws NoSuchFieldException {
         for (String name : names) {
             for (Class<?> type = owner; type != null; type = type.getSuperclass()) {
                 try {
@@ -617,7 +737,7 @@ final class VisibleHud {
         throw new NoSuchFieldException(names[0]);
     }
 
-    private static Method method(Class<?> owner, String mcp, String obf, Class<?>... params) throws NoSuchMethodException {
+    static Method method(Class<?> owner, String mcp, String obf, Class<?>... params) throws NoSuchMethodException {
         for (String name : new String[] {mcp, obf}) {
             for (Class<?> type = owner; type != null; type = type.getSuperclass()) {
                 try {

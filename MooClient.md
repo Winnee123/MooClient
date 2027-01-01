@@ -99,10 +99,11 @@ El HUD recibe una sola imagen de datos a la vez en memoria compartida. Descarta
 las indicaciones tras 300 ms sin actualización. Los marcadores se ocultan al
 abrir el menú, cambiar de ventana o perder la conexión.
 
-El protocolo 5 añade los ajustes de Visuals por clic derecho y una señal de
-estado para los marcadores. Si el HUD indica **update**, la partida todavía
-usa el agente anterior. Los módulos de escritorio mantienen sus controles
-sin necesitar una conexión al juego.
+El protocolo 6 amplía los [ajustes de Visuals](VISUALS.md) por clic derecho.
+Los marcadores usan este protocolo para distinguir los tipos de objeto,
+contenedor y proyectil y para mostrar información opcional en las etiquetas.
+Si el HUD indica **update**, la partida todavía usa el agente anterior.
+Los módulos de escritorio mantienen sus controles sin necesitar una conexión al juego.
 
 ## Estado de validación
 

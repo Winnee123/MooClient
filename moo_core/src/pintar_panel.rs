@@ -811,7 +811,13 @@ unsafe fn selector<const N: usize>(
                 hdc,
                 nombres[i],
                 caja,
-                if principal { f.fila } else { f.tab },
+                if caja.ancho() < 60 {
+                    f.mini
+                } else if principal {
+                    f.fila
+                } else {
+                    f.tab
+                },
                 color,
                 DT_CENTER,
             );
@@ -895,7 +901,9 @@ unsafe fn pintar_detalle(
             DT_CENTER,
         );
         let disponible = cfg.modulo_disponible(i);
-        let limite = if disponible {
+        let limite = if m.id == "gui" {
+            r.r
+        } else if disponible {
             mp.interruptor.l
         } else if m.requiere_puente() {
             r.r - 75
@@ -915,7 +923,7 @@ unsafe fn pintar_detalle(
             tema.texto,
             DT_LEFT | DT_END_ELLIPSIS,
         );
-        if disponible {
+        if disponible && m.id != "gui" {
             switch_ajuste(
                 hdc,
                 mp.interruptor,
@@ -966,7 +974,13 @@ unsafe fn pintar_detalle(
             "jump_reset" => {}
             _ if !mp.visuales.is_empty() => {
                 if grande {
-                    vista_previa_visual(hdc, mp, m, cfg, tema, f);
+                    let key = match hover {
+                        Some(Hover::Visual(n)) => crate::visuales::opciones(m.id)
+                            .get(n)
+                            .map_or("", |op| op.clave),
+                        _ => "",
+                    };
+                    vista_previa_visual(hdc, mp, m, cfg, tema, f, key);
                 }
             }
             _ => {
@@ -1080,6 +1094,7 @@ unsafe fn vista_previa_visual(
     cfg: &Config,
     tema: &Tema,
     f: &FuentesPanel,
+    key: &str,
 ) {
     use windows_sys::Win32::Graphics::Gdi::{ModifyWorldTransform, MWT_LEFTMULTIPLY};
     let r = mp.resumen;
@@ -1107,8 +1122,13 @@ unsafe fn vista_previa_visual(
             tema.acento_claro,
             DT_CENTER,
         );
-    } else if matches!(id, "notifications" | "mod_overlay") {
-        crate::hud::vista_previa(hdc, c, cfg, id);
+    } else if matches!(id, "notifications" | "mod_overlay" | "gui") {
+        let saved = SaveDC(hdc);
+        if saved != 0 {
+            IntersectClipRect(hdc, c.l + 2, c.t + 2, c.r - 2, c.b - 2);
+            crate::hud::vista_previa(hdc, c, cfg, id);
+            RestoreDC(hdc, saved);
+        }
     } else {
         let saved = SaveDC(hdc);
         if saved != 0 {
@@ -1129,7 +1149,7 @@ unsafe fn vista_previa_visual(
                         plano(hdc, Caja::nueva(x, y, x + 1, y + 1), 0, rgb(65, 62, 76));
                     }
                 }
-                crate::visible::Screen::preview(id).draw(hdc, w, h, &visual, cfg);
+                crate::visible::Screen::preview_for(id, key).draw(hdc, w, h, &visual, cfg);
             }
             RestoreDC(hdc, saved);
         }
@@ -1158,8 +1178,11 @@ unsafe fn pintar_ajustes_visuales(
     use crate::visuales::{opciones, Control};
     let cfg = &st.config;
     for (i, (&op, &fila)) in opciones(id).iter().zip(&mp.visuales).enumerate() {
+        if !fila.solapa(mp.area_lista) {
+            continue;
+        }
         let zona = op.zona(fila);
-        let valor = cfg.visuales.get(id, op.clave);
+        let valor = op.valor(id, cfg);
         let encima = st.hover == Some(Hover::Visual(i));
         if i > 0 {
             plano(
@@ -1181,16 +1204,103 @@ unsafe fn pintar_ajustes_visuales(
             );
             continue;
         }
+        let edit = st.edicion.as_ref().filter(|e| e.fila == i);
+        let alta = op.apilada(fila);
+        let etiqueta = if alta {
+            Caja::nueva(fila.l, fila.t, fila.r, zona.t)
+        } else {
+            Caja::nueva(fila.l, fila.t, zona.l - 4, fila.b)
+        };
         escribir(
             hdc,
             op.nombre,
-            Caja::nueva(fila.l, fila.t, zona.l - 4, fila.b),
-            f.fila,
+            etiqueta,
+            if alta { f.tab } else { f.fila },
             tema.texto,
             DT_LEFT | DT_END_ELLIPSIS,
         );
+        if let Some(e) = edit {
+            let tip = if !e.completo() { "RRGGBB" } else { "Enter" };
+            if alta {
+                escribir(hdc, tip, etiqueta, f.mini, tema.acento_claro, DT_RIGHT);
+            }
+            let mut s = e.valor.clone();
+            s.insert(e.cursor, '|');
+            let antes = SelectObject(hdc, f.fila);
+            let mut medida = windows_sys::Win32::Foundation::SIZE::default();
+            // Align the start of long text so that the caret always stays inside
+            // the clipped field, including multi-byte characters.
+            let prefijo = crate::grafico::a_utf16(&s[..e.cursor]);
+            if e.cursor > 0 {
+                windows_sys::Win32::Graphics::Gdi::GetTextExtentPoint32W(
+                    hdc,
+                    prefijo.as_ptr(),
+                    prefijo.len() as i32 - 1,
+                    &mut medida,
+                );
+            }
+            SelectObject(hdc, antes);
+            let border = if e.completo() {
+                tema.acento
+            } else {
+                rgb(247, 158, 106)
+            };
+            pintar_relleno(
+                hdc,
+                zona,
+                7,
+                if e.seleccionado {
+                    rgb(85, 48, 66)
+                } else {
+                    tema.fondo
+                },
+                border,
+                1,
+            );
+            let c = Caja::nueva(zona.l + 8, zona.t, zona.r - 8, zona.b);
+            let offset = (medida.cx - c.ancho() + 8).max(0);
+            let saved = SaveDC(hdc);
+            if saved != 0 {
+                IntersectClipRect(hdc, c.l, c.t, c.r, c.b);
+                escribir(
+                    hdc,
+                    &s,
+                    Caja::nueva(c.l - offset, c.t, c.r, c.b),
+                    f.fila,
+                    tema.texto,
+                    DT_LEFT,
+                );
+                RestoreDC(hdc, saved);
+            }
+            if matches!(op.tipo, Control::Color) {
+                escribir(hdc, "# RRGGBB", c, f.mini, tema.texto_dim, DT_RIGHT);
+            }
+            continue;
+        }
         let hover = encima.then(|| op.valor_x(fila, st.cursor.0) as usize);
         match op.tipo {
+            Control::Texto(_, pista) => {
+                let valor = cfg.visuales.texto(id, op.clave);
+                pintar_relleno(
+                    hdc,
+                    zona,
+                    7,
+                    rgb(37, 35, 43),
+                    if encima {
+                        tema.acento
+                    } else {
+                        tema.borde_suave
+                    },
+                    1,
+                );
+                let c = Caja::nueva(zona.l + 8, zona.t, zona.r - 8, zona.b);
+                let (texto, color) = if valor.is_empty() {
+                    (pista, tema.texto_dim)
+                } else {
+                    (valor, tema.texto)
+                };
+                escribir(hdc, texto, c, f.fila, color, DT_LEFT | DT_END_ELLIPSIS);
+            }
             Control::Switch => switch_ajuste(hdc, zona, valor != 0, encima, tema),
             Control::Opciones(nombres) => {
                 let cajas = |i: usize| op.segmento(fila, i as u32);
@@ -1213,10 +1323,49 @@ unsafe fn pintar_ajustes_visuales(
                         true,
                         tema,
                     ),
-                    _ => {}
+                    [a, b, c, d, e] => selector(
+                        hdc,
+                        std::array::from_fn(cajas),
+                        [*a, *b, *c, *d, *e],
+                        valor as usize,
+                        hover,
+                        true,
+                        tema,
+                    ),
+                    _ => debug_assert!(false, "visual selector length"),
                 }
             }
             Control::Color => {
+                let extra = op.segmento(fila, PALETA.len() as u32);
+                let custom = valor >= crate::visuales::RGB_EXACTO;
+                let tono = if custom {
+                    cfg.visuales.color_for(id, op.clave, tema.acento)
+                } else {
+                    rgb(42, 40, 51)
+                };
+                let borde = if hover == Some(PALETA.len()) || custom {
+                    tema.texto
+                } else {
+                    tema.borde_suave
+                };
+                let y = (extra.t + extra.b) / 2;
+                pintar_relleno(
+                    hdc,
+                    Caja::nueva(extra.l + 2, y - 10, extra.r - 1, y + 10),
+                    6,
+                    tono,
+                    borde,
+                    1,
+                );
+                let claro = (tono & 255) * 3 + ((tono >> 8) & 255) * 6 + (tono >> 16) > 1400;
+                escribir(
+                    hdc,
+                    "#",
+                    extra,
+                    f.tab,
+                    if claro { tema.fondo } else { tema.texto },
+                    DT_CENTER,
+                );
                 for (j, (color, _)) in PALETA.iter().enumerate() {
                     let c = op.segmento(fila, j as u32);
                     let (x, y) = ((c.l + c.r) / 2, (c.t + c.b) / 2);

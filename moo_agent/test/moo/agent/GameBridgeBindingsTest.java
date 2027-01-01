@@ -47,6 +47,7 @@ public final class GameBridgeBindingsTest {
             Field hitType = member(bindingsType, bindings, "hitType");
             Field world = member(bindingsType, bindings, "world");
             Field player = member(bindingsType, bindings, "player");
+            checkHudDetails(loader, player.getType());
             Movement movement = new Movement(player.getType(), member(bindingsType, bindings, "gameSettings").getType());
             if (!movement.supportsSprint() || !movement.supportsNoJumpDelay()) {
                 throw new AssertionError("Vanilla movement layout changed");
@@ -77,6 +78,24 @@ public final class GameBridgeBindingsTest {
             }
         }
         System.out.println("Vanilla 1.8.9 reflection bindings passed");
+    }
+
+    private static void checkHudDetails(ClassLoader loader, Class<?> player) throws Exception {
+        Class<?> entity = Class.forName("pk", false, loader);
+        HudDetails living = new HudDetails(player, entity);
+        HudDetails.Dropped item = new HudDetails.Dropped(Class.forName("uz", false, loader));
+        if (living.health.getReturnType() != float.class || living.maxHealth.getReturnType() != float.class
+                || living.text.getReturnType() != String.class || living.equipmentName.getReturnType() != String.class
+                || living.particles.getReturnType() != boolean.class || living.effectName.getReturnType() != String.class
+                || !"auq".equals(living.team.getReturnType().getName())
+                || item.count.getType() != int.class || item.id.getReturnType() != int.class
+                || item.stack.getReturnType() != living.equipment.getReturnType()) {
+            throw new AssertionError("Unexpected visible entity metadata layout");
+        }
+        new VisibleHud.Impact(Class.forName("auh", false, loader));
+        VisibleHud.field(Class.forName("aky", false, loader), float.class, "lidAngle", "j");
+        VisibleHud.field(Class.forName("alf", false, loader), float.class, "lidAngle", "a");
+        System.out.println("Verified visible HUD details and impact descriptors");
     }
 
     private static Field member(Class<?> bindingsType, Object bindings, String name)

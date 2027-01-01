@@ -14,6 +14,9 @@ final class VisualSettings {
     private Nausea nausea;
     private Object owner;
     private float previous, applied;
+    private float fadeFrom, fadeTo;
+    private long fadeStart;
+    private int fadeLength;
 
     VisualSettings(Class<?> minecraft, Class<?> player, Class<?> settings) {
         gamma = setting(settings, float.class, "gammaSetting", "aJ");
@@ -35,6 +38,15 @@ final class VisualSettings {
     }
 
     void tick(Object minecraft, Object player, Object settings, int enabled, int brightness, int reduction) {
+        tick(minecraft, player, settings, enabled, brightness, reduction, 0);
+    }
+
+    void tick(Object minecraft, Object player, Object settings, int enabled, int brightness, int reduction, int fadeMs) {
+        update(minecraft, player, settings, enabled, brightness, reduction, fadeMs, System.nanoTime());
+    }
+
+    void update(Object minecraft, Object player, Object settings, int enabled, int brightness, int reduction,
+                int fadeMs, long now) {
         if (nausea != null) {
             try {
                 if (minecraft == null || player == null || (enabled & ANTI_DEBUFF) == 0) nausea.restore();
@@ -46,7 +58,9 @@ final class VisualSettings {
         }
         if (owner != settings) restoreGamma();
         if (gamma == null) return;
-        if ((enabled & FULLBRIGHT) == 0 || minecraft == null || player == null
+        boolean on = (enabled & FULLBRIGHT) != 0;
+        fadeMs = Math.max(0, Math.min(2000, fadeMs));
+        if ((!on && (owner == null || fadeMs == 0)) || minecraft == null || player == null
                 || !gamma.getDeclaringClass().isInstance(settings)) {
             restoreGamma();
             return;
@@ -57,12 +71,26 @@ final class VisualSettings {
             if (owner == null || current != applied) {
                 // Remember slider changes independently of our own updates.
                 owner = null;
-                if (!Float.isFinite(current) || current >= desired) return;
+                if (!on || !Float.isFinite(current) || current >= desired) return;
                 previous = current;
             }
-            desired = Math.max(previous, desired);
-            if (current == desired) return;
-            gamma.setFloat(settings, desired);
+            desired = on ? Math.max(previous, desired) : previous;
+            if (owner == null || desired != fadeTo || fadeMs != fadeLength) {
+                fadeFrom = current;
+                fadeTo = desired;
+                fadeStart = now;
+                fadeLength = fadeMs;
+            }
+            long duration = fadeLength * 1000000L;
+            long elapsed = Math.max(0L, now - fadeStart);
+            if (elapsed < duration) {
+                float t = elapsed / (float) duration;
+                desired = fadeFrom + (fadeTo - fadeFrom) * t * t * (3f - 2f * t);
+            } else if (!on) {
+                restoreGamma();
+                return;
+            }
+            if (current != desired) gamma.setFloat(settings, desired);
             applied = desired;
             owner = settings;
         } catch (IllegalAccessException | RuntimeException | LinkageError unavailable) {

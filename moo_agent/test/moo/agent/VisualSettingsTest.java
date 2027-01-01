@@ -61,6 +61,21 @@ public final class VisualSettingsTest {
         check(first.aJ == 2.5f, "Live gamma reduction ignored");
         visuals.release();
         check(first.aJ == 0.6f, "Live gamma reduction lost original slider");
+        visuals.update(game, player, first, VisualSettings.FULLBRIGHT, 460, 100, 500, 0L);
+        check(first.aJ == 0.6f, "Fade start jumped");
+        visuals.update(game, player, first, VisualSettings.FULLBRIGHT, 460, 100, 500, 250000000L);
+        check(Math.abs(first.aJ - 2.6f) < 0.001f, "Half fade");
+        visuals.update(game, player, first, VisualSettings.FULLBRIGHT, 460, 100, 500, 500000000L);
+        check(first.aJ == 4.6f, "Fade target");
+        visuals.update(game, player, first, 0, 460, 100, 500, 550000000L);
+        visuals.update(game, player, first, 0, 460, 100, 500, 800000000L);
+        check(Math.abs(first.aJ - 2.6f) < 0.001f, "Fade out");
+        visuals.update(game, player, first, 0, 460, 100, 500, 1050000000L);
+        check(first.aJ == 0.6f, "Fade out must restore exact original gamma");
+        visuals.update(game, player, first, VisualSettings.FULLBRIGHT, 460, 100, 500, 1250000000L);
+        visuals.update(game, player, first, VisualSettings.FULLBRIGHT, 460, 100, 500, 1450000000L);
+        visuals.release();
+        check(first.aJ == 0.6f, "Shutdown must not leave a partial fade");
 
         visuals.tick(game, player, first, VisualSettings.FULLBRIGHT);
         first.aJ = 0.38f;

@@ -8,6 +8,8 @@ public final class HudIpcFixture {
         VisibleHudTest.Game game = new VisibleHudTest.Game();
         VisibleHudTest.Player target = new VisibleHudTest.Player();
         target.name = "Sample";
+        target.hp = 14;
+        target.max = 20;
         game.theWorld.loadedEntityList.add(target);
         LocalModules modules = new LocalModules(VisibleHudTest.Game.class,
                 VisibleHudTest.Local.class, VisibleHudTest.Settings.class);
@@ -18,7 +20,7 @@ public final class HudIpcFixture {
             // Keep the mapping alive through several reader retries, even on a busy machine.
             for (int i = 0; i < 20; i++) {
                 modules.tick(context, i * 50L, game, game.theWorld, game.local, game.gameSettings,
-                        null, null, mask, true, false, false, false, 1000, 100);
+                        null, null, mask, true, false, false, false, 1000, 100, 0, false);
                 Thread.sleep(50);
             }
         } finally {

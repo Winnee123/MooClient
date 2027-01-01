@@ -25,12 +25,14 @@ final class AgentSettings {
     final int jumpDelayMs;
     final int jumpMaxWaitMs;
     final int jumpChance, jumpAccuracyMin, jumpAccuracyMax;
-    final int fullbrightBrightness, antiDebuffReduction;
+    final int fullbrightBrightness, antiDebuffReduction, fullbrightFadeMs;
+    final boolean trajectoriesGhost;
 
     private AgentSettings(long permissions, int aimMode,
                           int[] aim, int jumpDelayMs, int jumpMaxWaitMs,
                           int jumpChance, int jumpAccuracyMin, int jumpAccuracyMax,
-                          int fullbrightBrightness, int antiDebuffReduction) {
+                          int fullbrightBrightness, int antiDebuffReduction, int fullbrightFadeMs,
+                          boolean trajectoriesGhost) {
         this.aimEnabled = (permissions & 1) != 0;
         this.jumpEnabled = (permissions & 2) != 0;
         this.sprintEnabled = (permissions & 4) != 0;
@@ -45,10 +47,13 @@ final class AgentSettings {
         this.jumpAccuracyMax = jumpAccuracyMax;
         this.fullbrightBrightness = fullbrightBrightness;
         this.antiDebuffReduction = antiDebuffReduction;
+        this.fullbrightFadeMs = fullbrightFadeMs;
+        this.trajectoriesGhost = trajectoriesGhost;
     }
 
     static AgentSettings disabled() {
-        return new AgentSettings(0, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180, 100, 100, 100, 1000, 100);
+        return new AgentSettings(0, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180, 100, 100, 100,
+                1000, 100, 0, false);
     }
 
     static AgentSettings parse(String text, long permissions) {
@@ -85,7 +90,9 @@ final class AgentSettings {
         return new AgentSettings(permissions, mode, settings, delay, maxWait,
                 chance, Math.min(min, max), max,
                 number(values, "visual_fullbright_brightness", 1000, 100, 1000),
-                number(values, "visual_anti_debuff_reduction", 100, 10, 100));
+                number(values, "visual_anti_debuff_reduction", 100, 10, 100),
+                number(values, "visual_fullbright_fade_ms", 0, 0, 2000),
+                number(values, "visual_trajectories_ghost", 0, 0, 1) != 0);
     }
 
     boolean sameAimConfiguration(AgentSettings other) {
