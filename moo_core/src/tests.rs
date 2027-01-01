@@ -282,8 +282,8 @@ fn boton_importar_usa_el_perfil_elegido_y_el_overlay_es_arraylist() {
 }
 
 #[test]
-fn player_esp_muestra_interruptor_y_se_activa_con_ambos_puentes() {
-    let mut app = prueba("bridge-v5-v6");
+fn player_esp_muestra_interruptor_y_se_activa_con_los_tres_puentes() {
+    let mut app = prueba("bridge-v5-v6-v7");
     let panel = layout_panel(854, 480);
     let tab = Categoria::Visual;
     app.st.pestana = tab;
@@ -320,10 +320,12 @@ fn player_esp_muestra_interruptor_y_se_activa_con_ambos_puentes() {
             assert_eq!(modules::activas(&app.st.config, false), marker);
             assert_eq!(modules::activas(&app.st.config, true), 0);
             assert_eq!(modules::hud_basico(), version == 5);
+            assert_eq!(modules::preferencias_anteriores("safe_walk"), version < 7);
+            assert!(!modules::preferencias_anteriores("player_esp"));
         }
     };
     let mask = 536641533;
-    for v in [5, 6] {
+    for v in [5, 6, 7] {
         comprobar(v, "waiting_world", mask, 10050, Some("join world"));
         comprobar(v, "ready", mask, 10100, None);
         comprobar(v, "paused", mask, 10100, None);
@@ -342,7 +344,7 @@ fn permisos_de_extension_dependen_del_juego_y_la_pantalla() {
     let mut app = prueba("capabilities");
     let all = Some(bridge::Features {
         modules: Some(u32::MAX),
-        hud: HudProtocol::Detailed,
+        hud: HudProtocol::WithPreferences,
         ..Default::default()
     });
     app.actualizar_partida(101, all);
@@ -375,6 +377,49 @@ fn permisos_de_extension_dependen_del_juego_y_la_pantalla() {
 }
 
 #[test]
+fn preferencias_por_modulo_sobreviven_y_se_restablecen_sin_tocar_los_demas() {
+    let mut app = prueba("per-module");
+    let id = "auto_clicker";
+    let i = indice_por_id(id).unwrap();
+    let n = indice_por_id("notifications").unwrap();
+    app.st.config.modulos[n] = true;
+    app.st.config.modulos[i] = true;
+    app.st.config.auto_clicker_cps = 16;
+    app.st.config.jump_reset_chance_pct = 61;
+    app.st.pestana = Categoria::Combat;
+    app.st.modulo_seleccionado = Some(i);
+    let lp = layout_panel(854, 480);
+    let detalle = layout_modulos_pagina(&lp, app.st.pestana, 0, Some(i), &app.st.config, false);
+    let click = |st: &mut Estado, num: usize| {
+        let caja = detalle.preferencias[num];
+        assert!(clic_abajo(st, 854, 480, caja.l + 3, caja.b - 4).guardar);
+    };
+    for n in 0..3 {
+        click(&mut app.st, n);
+    }
+    let cfg = Config::parsear(&app.st.config.a_json());
+    assert_eq!(cfg, app.st.config);
+    assert!(cfg.visuales.sin_lista.contains(id));
+    assert_eq!(
+        layout_modulos_pagina(&lp, app.st.pestana, 0, None, &cfg, false).filas[0].indice,
+        i
+    );
+    app.avisar_cambio_modulo(i);
+    assert!(app.aviso.is_none());
+    click(&mut app.st, 3);
+    app.avisar_cambio_modulo(i);
+    assert!(app.aviso.is_some());
+    assert!(app.st.config.modulo_activo(i));
+    assert!(app.st.config.visuales.fijados.contains(id));
+    assert!(!app.st.config.visuales.sin_lista.contains(id));
+    assert_eq!(
+        app.st.config.auto_clicker_cps,
+        Config::default().auto_clicker_cps
+    );
+    assert_eq!(app.st.config.jump_reset_chance_pct, 61);
+}
+
+#[test]
 fn avisos_de_teclado_y_menu_respetan_notifications() {
     let mut app = prueba("notifications");
     let i = indice_por_id("auto_clicker").unwrap();
@@ -404,7 +449,7 @@ fn las_69_filas_respetan_las_capacidades_de_la_partida() {
         no_jump_delay: true,
         paused: false,
         modules: Some(u32::MAX & !2),
-        hud: HudProtocol::Detailed,
+        hud: HudProtocol::WithPreferences,
     };
     let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
     let mut imgui = ImguiRenderer::new().unwrap();
@@ -478,7 +523,7 @@ fn clic_derecho_visual_permite_cambiar_y_guardar_cada_control() {
     let mut imgui = ImguiRenderer::new().unwrap();
     modules::actualizar_puente(Some(bridge::Features {
         modules: Some(u32::MAX & !2),
-        hud: HudProtocol::Detailed,
+        hud: HudProtocol::WithPreferences,
         silent: true,
         ..Default::default()
     }));
@@ -1057,7 +1102,70 @@ fn los_indicadores_se_ocultan_al_abrir_el_menu() {
     assert!(with_menu == render_gui(&app, &mut imgui));
 }
 
+#[test]
+fn el_editor_refleja_las_tres_opciones_del_hud() {
+    let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
+    let mut imgui = ImguiRenderer::new().unwrap();
+    let mut app = prueba("editor-hud");
+    app.st.pestana = Categoria::Hud;
+    app.st.geometria = (0, 0, 1000, 560);
+    let c = layout_hud_pagina(&layout_panel(1000, 560), 0).previa;
+    assert!(c.ancho() > 350);
+    let cfg = &mut app.st.config;
+    cfg.acento = crate::config::Color::new(87, 215, 242);
+    cfg.watermark = false;
+    cfg.keystrokes = false;
+    cfg.arraylist = false;
+    modules::actualizar_puente(Some(bridge::Features {
+        modules: Some(u32::MAX & !2),
+        hud: HudProtocol::WithPreferences,
+        ..Default::default()
+    }));
+    for id in ["fullbright", "name_tags", "notifications", "safe_walk"] {
+        let i = indice_por_id(id).unwrap();
+        if !cfg.modulo_activo(i) {
+            cfg.alternar_modulo(i);
+        }
+    }
+    let mut anterior = render_gui(&app, &mut imgui);
+    for n in 0..3 {
+        match n {
+            0 => app.st.config.watermark = true,
+            1 => app.st.config.keystrokes = true,
+            _ => app.st.config.arraylist = true,
+        }
+        let actual = render_gui(&app, &mut imgui);
+        let diferencias = (c.t..c.b)
+            .map(|y| {
+                let rango = (y * 1000 + c.l) as usize * 4..(y * 1000 + c.r) as usize * 4;
+                actual[rango.clone()]
+                    .iter()
+                    .zip(&anterior[rango])
+                    .filter(|(a, b)| a != b)
+                    .count()
+            })
+            .sum::<usize>();
+        assert!(
+            diferencias > 500,
+            "cambio {n}, {diferencias} canales distintos"
+        );
+        anterior = actual;
+    }
+    if let Some(dir) = std::env::var_os("MOO_GUI_PREVIEW").map(PathBuf::from) {
+        fs::create_dir_all(&dir).unwrap();
+        guardar_bmp_gui(&dir.join("hud-editor.bmp"), &anterior, 1000, 560);
+        app.st.menu_abierto = false;
+        app.avisar("Safe Walk enabled");
+        let captura = render_fondo(&app, &mut imgui, true);
+        guardar_bmp_gui(&dir.join("hud-showcase.bmp"), &captura, 1000, 560);
+    }
+    modules::actualizar_puente(None);
+}
+
 fn render_gui(app: &App, imgui: &mut ImguiRenderer) -> Vec<u8> {
+    render_fondo(app, imgui, false)
+}
+fn render_fondo(app: &App, imgui: &mut ImguiRenderer, paisaje: bool) -> Vec<u8> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Graphics::Gdi::*;
     let (_, _, w, h) = app.st.geometria;
@@ -1079,7 +1187,16 @@ fn render_gui(app: &App, imgui: &mut ImguiRenderer) -> Vec<u8> {
         GdiFlush();
         let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
         imgui.render(pixels, w, h, |ui| app.pintar_imgui(ui, w, h));
-        let copia = pixels.to_vec();
+        let mut copia = pixels.to_vec();
+        if paisaje {
+            hud::paisaje(dc, Caja::nueva(0, 0, w, h));
+            GdiFlush();
+            for (out, sky) in copia.chunks_exact_mut(4).zip(pixels.chunks_exact(4)) {
+                if out[..3] == [255, 0, 255] {
+                    out.copy_from_slice(sky);
+                }
+            }
+        }
         SelectObject(dc, anterior);
         DeleteObject(bitmap);
         DeleteDC(dc);

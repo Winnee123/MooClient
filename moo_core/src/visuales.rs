@@ -1,6 +1,6 @@
 //! Each control uses the same bounds for layout, input, loading and rendering.
 use crate::{config::PALETA, grafico::Caja};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub enum Control {
@@ -45,6 +45,126 @@ const BACKGROUND: Opcion = opcion("background", "background", Switch, 1);
 const SHADOW: Opcion = opcion("shadow", "text shadow", Switch, 0);
 
 pub const ESQUEMAS: &[(&str, &[Opcion])] = &[
+    (
+        "sprint",
+        &[opcion("min_food", "minimum food", Barra(7, 20, " / 20"), 7)],
+    ),
+    (
+        "no_jump_delay",
+        &[opcion("delay", "jump cooldown", Barra(0, 9, " ticks"), 0)],
+    ),
+    (
+        "inv_walk",
+        &[
+            opcion("forward_back", "forward and back", Switch, 1),
+            opcion("strafe", "left and right", Switch, 1),
+        ],
+    ),
+    (
+        "null_move",
+        &[
+            opcion("forward_back", "prioritize W / S", Switch, 1),
+            opcion("strafe", "prioritize A / D", Switch, 1),
+        ],
+    ),
+    (
+        "safe_walk",
+        &[
+            opcion("forward", "forward", Switch, 1),
+            opcion("backward", "backward", Switch, 1),
+            opcion("strafe", "sideways", Switch, 1),
+        ],
+    ),
+    (
+        "bridge_assist",
+        &[opcion("diagonal", "include diagonals", Switch, 1)],
+    ),
+    (
+        "auto_tool",
+        &[
+            opcion(
+                "min_durability",
+                "minimum durability",
+                Barra(2, 100, " uses"),
+                2,
+            ),
+            opcion("restore", "restore slot on release", Switch, 1),
+        ],
+    ),
+    (
+        "auto_weapon",
+        &[
+            opcion(
+                "min_durability",
+                "minimum durability",
+                Barra(2, 100, " uses"),
+                2,
+            ),
+            opcion("restore", "restore slot on release", Switch, 1),
+        ],
+    ),
+    (
+        "refill",
+        &[opcion(
+            "threshold",
+            "refill at or below",
+            Barra(1, 100, "%"),
+            100,
+        )],
+    ),
+    (
+        "inv_manager",
+        &[opcion("rows", "inventory rows", Barra(1, 3, " rows"), 3)],
+    ),
+    (
+        "chest_stealer",
+        &[opcion(
+            "delay_ms",
+            "transfer interval",
+            Barra(250, 1500, " ms"),
+            250,
+        )],
+    ),
+    (
+        "auto_soup",
+        &[opcion("selected_only", "selected slot only", Switch, 0)],
+    ),
+    (
+        "auto_pot",
+        &[opcion(
+            "health",
+            "use at or below",
+            Barra(1, 50, "% HP"),
+            50,
+        )],
+    ),
+    (
+        "teams",
+        &[opcion("require_team", "require both teams", Switch, 0)],
+    ),
+    (
+        "anti_bot",
+        &[opcion(
+            "min_ticks",
+            "minimum age",
+            Barra(20, 200, " ticks"),
+            20,
+        )],
+    ),
+    (
+        "friends",
+        &[
+            opcion("lock", "lock friend list", Switch, 0),
+            opcion("notify", "show friend changes", Switch, 1),
+        ],
+    ),
+    (
+        "weapons",
+        &[
+            opcion("sword", "allow swords", Switch, 1),
+            opcion("axe", "allow axes", Switch, 1),
+        ],
+    ),
     (
         "timer",
         &[opcion("percent", "client clock", Barra(25, 200, "%"), 100)],
@@ -244,12 +364,17 @@ pub const ESQUEMAS: &[(&str, &[Opcion])] = &[
     ),
     (
         "ping_fix",
-        &[opcion(
-            "position",
-            "position",
-            Opciones(&["right", "center", "left"]),
-            0,
-        )],
+        &[
+            opcion(
+                "position",
+                "position",
+                Opciones(&["right", "center", "left"]),
+                0,
+            ),
+            BACKGROUND,
+            COLOR,
+            FONT,
+        ],
     ),
     (
         "fullbright",
@@ -400,6 +525,9 @@ impl Opcion {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ajustes {
+    pub fijados: BTreeSet<&'static str>,
+    pub sin_lista: BTreeSet<&'static str>,
+    pub sin_aviso: BTreeSet<&'static str>,
     // Only overrides are stored. This keeps old profiles at the shipped defaults.
     valores: BTreeMap<(&'static str, &'static str), u32>,
     textos: BTreeMap<(&'static str, &'static str), String>,
@@ -409,6 +537,12 @@ pub struct Ajustes {
 pub const RGB_EXACTO: u32 = 1 << 24;
 
 impl Ajustes {
+    pub fn restablecer(&mut self, id: &str) {
+        self.valores.retain(|(m, _), _| *m != id);
+        self.textos.retain(|(m, _), _| *m != id);
+        self.sin_lista.remove(id);
+        self.sin_aviso.remove(id);
+    }
     pub fn get(&self, id: &str, clave: &str) -> u32 {
         self.valores.get(&(id, clave)).copied().unwrap_or_else(|| {
             opciones(id)
@@ -484,6 +618,23 @@ impl Ajustes {
     pub fn cargar(&mut self, texto: &str, leer: impl Fn(&str) -> Option<i32>) {
         let json =
             serde_json::from_str::<serde_json::Value>(texto.trim_start_matches('\u{feff}')).ok();
+        for (clave, conjunto) in [
+            ("ui_pinned", &mut self.fijados),
+            ("ui_unlisted", &mut self.sin_lista),
+            ("ui_muted", &mut self.sin_aviso),
+        ] {
+            if let Some(ids) = json
+                .as_ref()
+                .and_then(|j| j.get(clave))
+                .and_then(|j| j.as_array())
+            {
+                for id in ids.iter().filter_map(|v| v.as_str()) {
+                    if let Some(i) = crate::modules::indice_por_id(id) {
+                        conjunto.insert(crate::modules::MODULOS[i].id);
+                    }
+                }
+            }
+        }
         for &(id, ops) in ESQUEMAS {
             for &op in ops {
                 let key = format!("visual_{id}_{}", op.clave);
@@ -505,6 +656,15 @@ impl Ajustes {
         }
     }
     pub fn escribir(&self, salida: &mut String) {
+        for (clave, ids) in [
+            ("ui_pinned", &self.fijados),
+            ("ui_unlisted", &self.sin_lista),
+            ("ui_muted", &self.sin_aviso),
+        ] {
+            if !ids.is_empty() {
+                salida.push_str(&format!("  \"{clave}\": {},\n", serde_json::json!(ids)));
+            }
+        }
         for &(id, ops) in ESQUEMAS {
             for op in ops {
                 let key = op.clave;
@@ -705,6 +865,63 @@ impl Monitor {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn las_25_preferencias_del_agente_coinciden_con_el_menu_y_el_json() {
+        // Read the declarations actually shipped in the Java agent, including
+        // the two bounds. A second table of expected numbers can drift too.
+        let source = include_str!("../../moo_agent/src/moo/agent/ModuleOptions.java");
+        let mut agent = BTreeMap::new();
+        for call in source.split("read(source, result,").skip(1) {
+            let (args, _) = call.split_once(");").expect("ModuleOptions.read");
+            let mut args = args.split(',').map(str::trim);
+            let key = args.next().unwrap().trim_matches('"');
+            let limits: Vec<u32> = args.map(|s| s.parse().unwrap()).collect();
+            assert_eq!(limits.len(), 3, "{key}");
+            assert!(agent.insert(key, limits).is_none(), "duplicate {key}");
+        }
+        assert_eq!(agent.len(), 25);
+        let defaults: serde_json::Value =
+            serde_json::from_str(&Config::default().a_json()).unwrap();
+        for id in [
+            "sprint",
+            "no_jump_delay",
+            "inv_walk",
+            "null_move",
+            "safe_walk",
+            "bridge_assist",
+            "auto_tool",
+            "auto_weapon",
+            "refill",
+            "inv_manager",
+            "chest_stealer",
+            "auto_soup",
+            "auto_pot",
+            "teams",
+            "anti_bot",
+            "friends",
+            "weapons",
+        ] {
+            assert!(!opciones(id).is_empty(), "{id}");
+            for &op in opciones(id) {
+                let key = format!("{id}_{}", op.clave);
+                let java = agent
+                    .remove(key.as_str())
+                    .unwrap_or_else(|| panic!("{key}"));
+                let (lo, hi) = op.limites();
+                assert_eq!(java, [lo, hi, op.inicial], "{key}");
+                assert_eq!(matches!(op.tipo, Switch), (lo, hi) == (0, 1), "{key}");
+                let saved = format!("visual_{key}");
+                assert_eq!(
+                    defaults[&saved].as_u64(),
+                    Some(u64::from(op.inicial)),
+                    "{key}"
+                );
+            }
+        }
+        assert!(agent.is_empty(), "missing controls for {agent:?}");
+    }
+
     #[test]
     fn los_avisos_no_confunden_una_escena_vacia_con_una_desconexion() {
         use std::time::{Duration, Instant};

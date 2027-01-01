@@ -553,6 +553,41 @@ impl Config {
         salida
     }
 
+    /// Mantiene el estado del módulo, su posición y sus favoritos.
+    pub fn restablecer_modulo(&mut self, id: &str) {
+        self.visuales.restablecer(id);
+        let base = Self::default();
+        match id {
+            "gui" => self.keystrokes = base.keystrokes,
+            "mod_overlay" => self.watermark = base.watermark,
+            "auto_clicker" => {
+                self.auto_clicker_activacion = base.auto_clicker_activacion;
+                self.auto_clicker_cps_modo = base.auto_clicker_cps_modo;
+                self.auto_clicker_patron = base.auto_clicker_patron;
+                self.auto_clicker_randomize = base.auto_clicker_randomize;
+                self.auto_clicker_simular_agotamiento = base.auto_clicker_simular_agotamiento;
+                self.auto_clicker_cps = base.auto_clicker_cps;
+                self.auto_clicker_min_cps = base.auto_clicker_min_cps;
+                self.auto_clicker_max_cps = base.auto_clicker_max_cps;
+                self.auto_clicker_key = base.auto_clicker_key;
+            }
+            "aim_assist" => {
+                self.aim_modo = base.aim_modo;
+                self.aim_normal = base.aim_normal;
+                self.aim_silent = base.aim_silent;
+                self.aim_human = base.aim_human;
+            }
+            "jump_reset" => {
+                self.jump_reset_chance_pct = base.jump_reset_chance_pct;
+                self.jump_reset_accuracy_min_pct = base.jump_reset_accuracy_min_pct;
+                self.jump_reset_accuracy_max_pct = base.jump_reset_accuracy_max_pct;
+                self.jump_reset_delay_ms = base.jump_reset_delay_ms;
+                self.jump_reset_max_wait_ms = base.jump_reset_max_wait_ms;
+            }
+            _ => {}
+        }
+    }
+
     pub fn ajustes_aim(&self, modo: ModoAim) -> &AjustesAim {
         match modo {
             ModoAim::Normal => &self.aim_normal,

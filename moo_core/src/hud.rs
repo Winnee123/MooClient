@@ -3,8 +3,8 @@
 use crate::{
     config::{Config, CpsAutoClicker, Posicion, PALETA},
     grafico::{
-        contorno, crear_fuente, escribir, mezclar_ref, pintar_circulo, pintar_relleno, rgb, tema,
-        tema_panel, Caja, Tema,
+        contorno, crear_fuente, degradado, escribir, mezclar_ref, pintar_circulo, pintar_relleno,
+        rgb, superficie, tema, tema_panel, titulo, Caja, Tema,
     },
     modules::{Categoria, MODULOS},
 };
@@ -121,6 +121,9 @@ fn filas(cfg: &Config, previa: bool) -> Vec<Fila> {
         v.color(LISTA, base)
     };
     let mut agregar = |id: &'static str, nombre: &str, categoria: Categoria| {
+        if v.sin_lista.contains(id) {
+            return;
+        }
         if ocultos
             .split(',')
             .map(str::trim)
@@ -415,7 +418,7 @@ struct FuentesHud {
 impl FuentesHud {
     unsafe fn crear() -> Self {
         Self {
-            semibold: unsafe { crear_fuente(15, FW_SEMIBOLD, "Segoe UI Semibold") },
+            semibold: unsafe { crear_fuente(16, FW_SEMIBOLD, "Segoe UI Semibold") },
             chico: unsafe { crear_fuente(12, FW_NORMAL, "Segoe UI") },
             mini: unsafe { crear_fuente(11, FW_SEMIBOLD, "Segoe UI Semibold") },
         }
@@ -433,21 +436,22 @@ fn fuentes_hud() -> &'static FuentesHud {
 
 unsafe fn dibujar_watermark(hdc: HDC, caja: Caja, tema: &Tema, fuentes: &FuentesHud) {
     unsafe {
-        pintar_relleno(hdc, caja, 11, tema.fondo, tema.borde_suave, 1);
-        let barra = Caja::nueva(caja.l + 9, caja.b - 4, caja.r - 9, caja.b - 2);
-        pintar_relleno(hdc, barra, 1, rgb(234, 157, 181), rgb(234, 157, 181), 1);
-        pintar_relleno(
+        let Caja { l, t, r, b } = caja;
+        superficie(
             hdc,
-            Caja::nueva(caja.l + 8, caja.t + 7, caja.l + 38, caja.t + 37),
-            9,
-            rgb(249, 244, 233),
-            rgb(249, 244, 233),
-            1,
+            caja,
+            12,
+            mezclar_ref(tema.fondo2, tema.acento, 22),
+            tema.fondo,
+            tema.borde,
         );
+        let chip = Caja::nueva(r - 49, t + 11, r - 9, b - 11);
+        let tinte = mezclar_ref(tema.fondo, tema.acento, 35);
+        pintar_relleno(hdc, chip, 6, tinte, mezclar_ref(tinte, tema.acento, 42), 1);
         escribir(
             hdc,
-            "mooclient",
-            Caja::nueva(caja.l + 47, caja.t, caja.r - 46, caja.b - 3),
+            "MooClient",
+            Caja::nueva(l + 46, t, r - 49, b - 1),
             fuentes.semibold,
             tema.texto,
             DT_LEFT,
@@ -455,10 +459,10 @@ unsafe fn dibujar_watermark(hdc: HDC, caja: Caja, tema: &Tema, fuentes: &Fuentes
         escribir(
             hdc,
             "1.8.9",
-            Caja::nueva(caja.r - 44, caja.t, caja.r - 12, caja.b - 2),
+            chip,
             fuentes.mini,
-            tema.texto_dim,
-            DT_RIGHT,
+            tema.acento_claro,
+            DT_CENTER,
         );
     }
 }
@@ -587,30 +591,59 @@ unsafe fn dibujar_arraylist(
     let tema = tema(cfg.acento);
     let fondo = cfg.visuales.on(LISTA, "background");
     let sombra = cfg.visuales.on(LISTA, "shadow");
-    let tipo = fuente((m.alto / 2).max(9), cfg.visuales.on(LISTA, "smooth"));
+    let tipo = fuente((m.alto / 2 + 1).max(10), cfg.visuales.on(LISTA, "smooth"));
     for (i, item) in items.iter().enumerate() {
         let y = caja.t + i as i32 * m.paso;
         if y + m.alto > caja.b {
             break;
         }
         let margen = animacion.map_or(0, |(a, ahora)| a.margen(item.id, ahora, caja.ancho()));
-        let fila = Caja::nueva(caja.l, y, caja.r - margen, y + m.alto);
+        let mut fila = Caja::nueva(caja.l, y, caja.r - margen, y + m.alto);
+        let label = if item.id == "custom" {
+            item.texto.clone()
+        } else {
+            titulo(&item.texto)
+        };
+        // Con interacción habilitada se conserva el ancho completo de la zona de clic.
+        if fondo && !cfg.visuales.on(LISTA, "click") {
+            use windows_sys::Win32::{
+                Foundation::SIZE,
+                Graphics::Gdi::{GetTextExtentPoint32W, SelectObject},
+            };
+            let s = crate::grafico::a_utf16(&label);
+            let mut tam = SIZE::default();
+            let fuente_previa = SelectObject(hdc, tipo);
+            if GetTextExtentPoint32W(hdc, s.as_ptr(), (s.len() - 1) as i32, &mut tam) != 0 {
+                fila.l = fila.l.max(fila.r - tam.cx - 34);
+            }
+            SelectObject(hdc, fuente_previa);
+        }
         let color = color_visible(item.color);
         if fondo {
-            pintar_relleno(hdc, fila, m.alto / 3, tema.fondo, tema.borde_suave, 1);
+            superficie(
+                hdc,
+                fila,
+                6,
+                mezclar_ref(tema.fondo2, color, 12),
+                tema.fondo,
+                tema.borde_suave,
+            );
         }
-        pintar_circulo(
-            hdc,
-            fila.l + m.alto / 2,
-            fila.t + m.alto / 2,
-            m.alto / 8,
-            color,
-            color,
-        );
-        let linea = Caja::nueva(fila.r - 3, fila.t + 5, fila.r - 1, fila.b - 5);
-        pintar_relleno(hdc, linea, 1, color, color, 1);
-        let texto = Caja::nueva(fila.l + m.alto - 1, fila.t, fila.r - 10, fila.b);
-        rotulo(hdc, texto, &item.texto, tipo, color, sombra, DT_RIGHT);
+        let cy = fila.t + m.alto / 2;
+        let x = fila.r - 11;
+        if fondo {
+            pintar_circulo(
+                hdc,
+                x,
+                cy,
+                6,
+                mezclar_ref(tema.fondo, color, 36),
+                tema.fondo2,
+            );
+        }
+        pintar_circulo(hdc, x, cy, 3, color, color);
+        let texto = Caja::nueva(fila.l + 7, fila.t, fila.r - 22, fila.b);
+        rotulo(hdc, texto, &label, tipo, color, sombra, DT_RIGHT);
     }
 }
 
@@ -624,9 +657,32 @@ pub unsafe fn notificacion(hdc: HDC, caja: Caja, label: &str, cfg: &Config) {
     let borde = color_visible(v.color_for(AVISOS, "accent", tema.acento));
     let tipo = fuente(v.get(AVISOS, "size").clamp(11, 20) as i32, true);
     if v.on(AVISOS, "background") {
-        pintar_relleno(hdc, caja, 8, tema.fondo2, borde, 1);
+        superficie(
+            hdc,
+            caja,
+            9,
+            mezclar_ref(tema.fondo2, borde, 16),
+            tema.fondo,
+            tema.borde_suave,
+        );
+        let x = caja.l + 16;
+        let y = (caja.t + caja.b) / 2;
+        pintar_circulo(hdc, x, y, 8, mezclar_ref(tema.fondo, borde, 56), borde);
+        escribir(
+            hdc,
+            "i",
+            Caja::nueva(x - 6, y - 9, x + 6, y + 8),
+            fuentes_hud().mini,
+            borde,
+            DT_CENTER,
+        );
     }
-    let texto = Caja::nueva(caja.l + 5, caja.t + 1, caja.r - 5, caja.b - 1);
+    let texto = Caja::nueva(
+        caja.l + if v.on(AVISOS, "background") { 27 } else { 5 },
+        caja.t + 1,
+        caja.r - 5,
+        caja.b - 1,
+    );
     rotulo(
         hdc,
         texto,
@@ -669,14 +725,14 @@ fn colores_teclas(cfg: &Config) -> [(u32, u32, u32); 2] {
     };
     let tinta = contraste(pulsado);
     [
-        (fondo, t.borde_suave, texto),
+        (fondo, t.borde, texto),
         (pulsado, mezclar_ref(pulsado, tinta, 90), tinta),
     ]
 }
 
 unsafe fn icono_raton(hdc: HDC, c: Caja, derecho: bool, fondo: u32, tinta: u32) {
     let x = c.l + 6;
-    let y = c.t + 1;
+    let y = (c.t + c.b) / 2 - 6;
     pintar_relleno(hdc, Caja::nueva(x, y, x + 10, y + 12), 4, fondo, tinta, 1);
     let lado = x + if derecho { 6 } else { 2 };
     pintar_relleno(
@@ -708,7 +764,7 @@ unsafe fn dibujar_keystrokes(
     let espacio = v.on(TECLAS, "space");
     let g = 4;
     let ancho = (caja.ancho() - 2 * g) / 3;
-    let alto = (caja.alto() - 22 - if espacio { 24 } else { 0 }) / 2;
+    let alto = (caja.alto() - 28 - if espacio { 24 } else { 0 }) / 2;
     if ancho < 22 || alto < 14 {
         return;
     }
@@ -716,10 +772,29 @@ unsafe fn dibujar_keystrokes(
     let mini = fuentes_hud().mini;
     let dibujar = |i: usize, c: Caja, etiqueta: &str, tipo: HFONT, icono: bool| unsafe {
         let (fondo, borde, tinta) = colores[pulsadas[i] as usize];
-        pintar_relleno(hdc, c, 6, fondo, borde, 1);
-        let mut texto = c;
+        let presion = pulsadas[i];
+        let mut texto = Caja::nueva(
+            c.l,
+            c.t + i32::from(presion) * 2,
+            c.r,
+            c.b - if presion { 0 } else { 2 },
+        );
+        let luz = if luminancia(fondo) > 0.8 || fondo == 0 {
+            fondo
+        } else {
+            mezclar_ref(fondo, rgb(236, 244, 255), if presion { 46 } else { 16 })
+        };
+        let base = if luminancia(fondo) > 0.8 {
+            fondo
+        } else {
+            mezclar_ref(fondo, 0, if presion { 0 } else { 86 })
+        };
+        if !presion {
+            pintar_relleno(hdc, c, 6, rgb(10, 13, 21), rgb(10, 13, 21), 1);
+        }
+        superficie(hdc, texto, 6, luz, base, borde);
         if icono {
-            icono_raton(hdc, c, i == 6, fondo, tinta);
+            icono_raton(hdc, texto, i == 6, fondo, tinta);
             texto.l += 15;
         }
         escribir(
@@ -734,7 +809,7 @@ unsafe fn dibujar_keystrokes(
     let (teclas, tipo) = if v.on(TECLAS, "key_style") {
         (["↑", "←", "↓", "→"], fuente((alto - 2).min(16), true))
     } else {
-        (["W", "A", "S", "D"], mini)
+        (["W", "A", "S", "D"], fuentes_hud().semibold)
     };
     for (i, letra) in teclas.iter().enumerate() {
         let columna = if i == 0 { 1 } else { i as i32 - 1 };
@@ -762,7 +837,7 @@ unsafe fn dibujar_keystrokes(
         };
         dibujar(
             5 + i,
-            Caja::nueva(x, y, x + ancho, y + 14),
+            Caja::nueva(x, y, x + ancho, y + 20),
             &label,
             mini,
             iconos,
@@ -771,8 +846,8 @@ unsafe fn dibujar_keystrokes(
     if espacio {
         dibujar(
             4,
-            Caja::nueva(caja.l, y + 18, caja.r, y + 38),
-            "space",
+            Caja::nueva(caja.l, y + 24, caja.r, y + 44),
+            "SPACE",
             mini,
             false,
         );
@@ -870,6 +945,192 @@ pub unsafe fn pintar_hud(
     }
 }
 
+/// Fondo de demostración del editor. Nunca se dibuja sobre el mundo.
+pub(crate) unsafe fn paisaje(hdc: HDC, c: Caja) {
+    use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::*};
+    let (w, h) = (c.ancho(), c.alto());
+    let x = |i: i32| c.l + w * i / 1000;
+    let y = |i: i32| c.t + h * i / 1000;
+    let horizonte = y(675);
+    degradado(
+        hdc,
+        Caja::nueva(c.l, c.t, c.r, horizonte),
+        rgb(25, 38, 78),
+        rgb(121, 130, 197),
+    );
+    degradado(
+        hdc,
+        Caja::nueva(c.l, y(410), c.r, horizonte),
+        rgb(83, 94, 150),
+        rgb(255, 168, 162),
+    );
+    let luna = (x(551), y(444));
+    for (r, col) in [
+        (88, rgb(115, 115, 170)),
+        (73, rgb(152, 137, 179)),
+        (61, rgb(255, 226, 212)),
+    ] {
+        pintar_circulo(hdc, luna.0, luna.1, h * r / 1000, col, col);
+    }
+    let estado = SaveDC(hdc);
+    if estado == 0 {
+        return;
+    }
+    SelectObject(hdc, GetStockObject(DC_BRUSH));
+    SelectObject(hdc, GetStockObject(NULL_PEN));
+    let poligono = |p: &[POINT], tinta| {
+        SetDCBrushColor(hdc, tinta);
+        Polygon(hdc, p.as_ptr(), p.len() as i32);
+    };
+    for i in 1..92 {
+        let (a, b) = (x(i * 73 % 999), y((i * i * 73 + 23) % 350));
+        let d = if i % 9 == 0 { 2 } else { 1 };
+        SetDCBrushColor(
+            hdc,
+            if i % 3 == 0 {
+                rgb(218, 227, 255)
+            } else {
+                rgb(150, 168, 224)
+            },
+        );
+        Rectangle(hdc, a, b, a + d, b + d);
+    }
+    for (capa, tono) in [
+        (0, rgb(87, 83, 137)),
+        (1, rgb(57, 63, 112)),
+        (2, rgb(35, 45, 84)),
+    ] {
+        let perfil = match capa {
+            0 => [
+                432, 361, 449, 383, 491, 410, 479, 515, 554, 509, 560, 474, 386, 459, 372, 451, 399,
+            ],
+            1 => [
+                315, 439, 393, 482, 552, 507, 546, 604, 577, 611, 553, 532, 483, 404, 482, 362, 422,
+            ],
+            _ => [
+                502, 513, 581, 550, 588, 635, 613, 670, 650, 669, 644, 598, 619, 550, 575, 522, 500,
+            ],
+        };
+        let mut p = [POINT { x: 0, y: 0 }; 19];
+        for (i, n) in perfil.into_iter().enumerate() {
+            p[i] = POINT {
+                x: c.l + i as i32 * w / 16,
+                y: y(n),
+            };
+        }
+        p[17] = POINT {
+            x: c.r,
+            y: horizonte + 1,
+        };
+        p[18] = POINT {
+            x: c.l,
+            y: horizonte + 1,
+        };
+        poligono(&p, tono);
+    }
+    degradado(
+        hdc,
+        Caja::nueva(c.l, horizonte, c.r, c.b),
+        rgb(159, 137, 178),
+        rgb(28, 49, 92),
+    );
+    for i in 0..32 {
+        let a = x(551 + (i * 61 % 139) - 65);
+        let b = y(678 + i * 10);
+        let d = w * (i * 7 % 47 + 9) / 1000;
+        SetDCBrushColor(
+            hdc,
+            mezclar_ref(rgb(255, 206, 188), rgb(41, 58, 101), (i * 8) as u8),
+        );
+        Rectangle(hdc, a - d, b, a + d, b + (h / 210).max(1));
+    }
+    for lado in [0, 1] {
+        let ax = |i| x(if lado == 0 { i } else { 1000 - i });
+        let tinta = rgb(19, 29, 57);
+        let punto = |i, j| POINT { x: ax(i), y: y(j) };
+        let extremo = if lado == 0 { 370 } else { 295 };
+        poligono(&[punto(0, 572), punto(extremo, 735), punto(0, 896)], tinta);
+        for i in 0..38 {
+            let n = i * extremo / 39;
+            let b = 592 + 163 * i / 39;
+            let alto = 42 + (i * 79 % 193) * (39 - i) / 27;
+            for k in 0..3 {
+                let a = b - alto + k * alto / 4;
+                let d = (alto * (k + 4) / 44).max(4);
+                poligono(
+                    &[
+                        punto(n - d, a + alto / 2),
+                        punto(n, a),
+                        punto(n + d, a + alto / 2),
+                    ],
+                    tinta,
+                );
+            }
+        }
+    }
+    RestoreDC(hdc, estado);
+}
+
+pub unsafe fn escena(hdc: HDC, c: Caja, cfg: &Config) {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    if c.ancho() <= 0 {
+        return;
+    }
+    let estado = SaveDC(hdc);
+    if estado == 0 {
+        return;
+    }
+    if BeginPath(hdc) != 0
+        && RoundRect(hdc, c.l, c.t, c.r, c.b, 24, 24) != 0
+        && EndPath(hdc) != 0
+        && SelectClipPath(hdc, RGN_AND) != 0
+    {
+        paisaje(hdc, c);
+        let (x, y) = (c.l + 12, c.t + 12);
+        if cfg.watermark {
+            dibujar_watermark(
+                hdc,
+                Caja::nueva(x, y, x + ANCHO_WATERMARK, y + ALTO_WATERMARK),
+                &tema(cfg.acento),
+                fuentes_hud(),
+            );
+        }
+        if cfg.keystrokes {
+            let b = c.b - 12;
+            dibujar_keystrokes(
+                hdc,
+                Caja::nueva(x, b - alto_teclas(cfg), x + ANCHO_KEYSTROKES, b),
+                cfg,
+                [6, 0],
+                [true, false, false, true, false, true, false],
+            );
+        }
+        if cfg.arraylist {
+            let m = Medidas::lista(cfg);
+            let mut items = filas(cfg, false);
+            if items.is_empty() {
+                items = filas(cfg, true);
+            }
+            let alto = m.ajustar(&mut items, c.alto() - 24);
+            let l = (c.r - 12 - m.ancho).max(
+                x + if cfg.watermark {
+                    ANCHO_WATERMARK + 8
+                } else {
+                    ANCHO_KEYSTROKES + 8
+                },
+            );
+            dibujar_arraylist(
+                hdc,
+                Caja::nueva(l, y, c.r - 12, y + alto),
+                &items,
+                cfg,
+                None,
+            );
+        }
+    }
+    RestoreDC(hdc, estado);
+}
+
 pub unsafe fn vista_previa(hdc: HDC, c: Caja, cfg: &Config, id: &str) {
     if c.ancho() < 24 || c.alto() < 20 {
         return;
@@ -917,7 +1178,7 @@ unsafe fn diagnostico(hdc: HDC, caja: Caja, label: &str, status: Option<&str>, t
     let Some(status) = status else {
         return etiqueta(hdc, caja, label, tema);
     };
-    pintar_relleno(hdc, caja, 8, tema.fondo2, tema.borde, 1);
+    superficie(hdc, caja, 8, tema.fondo2, tema.fondo, tema.borde_suave);
     let mid = (caja.t + caja.b) / 2;
     escribir(
         hdc,
@@ -939,7 +1200,7 @@ unsafe fn diagnostico(hdc: HDC, caja: Caja, label: &str, status: Option<&str>, t
 
 pub unsafe fn etiqueta(hdc: HDC, caja: Caja, label: &str, tema: &Tema) {
     unsafe {
-        pintar_relleno(hdc, caja, 8, tema.fondo2, tema.borde, 1);
+        superficie(hdc, caja, 8, tema.fondo2, tema.fondo, tema.borde_suave);
         escribir(
             hdc,
             label,

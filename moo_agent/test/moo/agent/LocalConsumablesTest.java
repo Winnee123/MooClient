@@ -8,10 +8,92 @@ public final class LocalConsumablesTest {
         check(new LocalConsumables(Object.class, Object.class, Object.class).supported() == 0, "unknown");
         soup();
         potions();
+        preferences();
         manual();
         guards();
         changingTarget();
+        changingStack();
         System.out.println("LocalConsumablesTest passed");
+    }
+
+    private static void changingStack() {
+        Game changed = new Game();
+        changed.bar[2].onRead = () -> changed.bar[2].b = 0;
+        changed.run(SOUP);
+        changed.expect(0, false);
+        changed.helper.release();
+        changed.expect(0, false);
+        Game switched = new Game();
+        switched.bar[2].onRead = () -> switched.bar[2] = new Stack(373, 0x2005);
+        switched.run(SOUP);
+        switched.expect(0, false);
+        Game lost = new Game();
+        lost.bar[2].onRead = () -> lost.r = false;
+        lost.run(SOUP);
+        lost.expect(0, false);
+        Game replaced = new Game();
+        replaced.run(SOUP);
+        replaced.expect(2, true);
+        replaced.f = new Object();
+        replaced.tick(550, SOUP);
+        replaced.expect(0, false);
+        replaced.tick(1049, SOUP);
+        replaced.expect(0, false);
+        Game key = new Game();
+        Key original = key.t.aw[3];
+        key.t.aw[3] = null;
+        key.run(SOUP);
+        key.expect(0, false);
+        key.t.aw[3] = original;
+        key.tick(1000, SOUP);
+        key.expect(2, true);
+        key.tick(1100, 0);
+        key.expect(0, false);
+    }
+
+    private static void preferences() {
+        ModuleOptions selected = ModuleOptions.parse(java.util.Collections.singletonMap("visual_auto_soup_selected_only", "1"));
+        Game soup = new Game();
+        soup.helper.configure(selected);
+        soup.run(SOUP);
+        soup.expect(0, false);
+        soup.h.bi.c = 2;
+        soup.tick(600, SOUP);
+        soup.tick(1099, SOUP);
+        soup.expect(2, false);
+        soup.tick(1100, SOUP);
+        soup.expect(2, true);
+        soup.helper.release();
+        soup.expect(2, false);
+        Game pending = new Game();
+        pending.run(SOUP);
+        pending.expect(2, true);
+        pending.helper.configure(selected);
+        pending.tick(550, SOUP);
+        pending.expect(0, false);
+        Game both = new Game();
+        both.helper.configure(selected);
+        both.h.hp = 8;
+        both.bar[6] = new Stack(373, 0x2005);
+        both.run(SOUP | POT);
+        both.expect(6, true);
+        Game potion = new Game();
+        potion.helper.configure(ModuleOptions.parse(java.util.Collections.singletonMap("visual_auto_pot_health", "25")));
+        potion.h.max = 40;
+        potion.h.hp = 10.1f;
+        potion.bar[4] = new Stack(373, 0x2025);
+        potion.run(POT);
+        potion.expect(0, false);
+        potion.h.hp = 10;
+        potion.tick(550, POT);
+        potion.expect(4, true);
+        potion.helper.configure(ModuleOptions.parse(java.util.Collections.singletonMap("visual_auto_pot_health", "20")));
+        potion.tick(600, POT);
+        potion.expect(0, false);
+        potion.h.hp = 5;
+        potion.server.shared = true;
+        potion.tick(1300, POT);
+        potion.expect(0, false);
     }
 
     private static void soup() {
@@ -234,9 +316,13 @@ public final class LocalConsumablesTest {
         final Item item;
         final int data;
         boolean tagged;
+        Runnable onRead;
         Stack(int id, int data) { item = new Item(id); this.data = data; }
         public Item b() { return item; }
-        public int i() { return data; }
+        public int i() {
+            if (onRead != null) onRead.run();
+            return data;
+        }
         public boolean n() { return tagged; }
     }
     static final class Item {

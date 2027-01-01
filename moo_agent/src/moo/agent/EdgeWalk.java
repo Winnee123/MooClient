@@ -14,6 +14,7 @@ final class EdgeWalk {
 
     private Keys keys;
     private BlockUse blockUse;
+    private ModuleOptions preferences = ModuleOptions.defaults();
     private Object ownedKey, owner, ownerWorld;
     private boolean yielded;
 
@@ -39,6 +40,10 @@ final class EdgeWalk {
         return keys == null ? 0 : SAFE_WALK | (blockUse == null ? 0 : BRIDGE_ASSIST);
     }
 
+    void configure(ModuleOptions opts) {
+        preferences = opts == null ? ModuleOptions.defaults() : opts;
+    }
+
     void tick(Object minecraft, Object player, Object settings, int enabled) {
         if ((enabled & supported()) == 0 || minecraft == null || player == null || settings == null) {
             release();
@@ -52,16 +57,14 @@ final class EdgeWalk {
                 release();
                 return;
             }
-            // An already-active binding can belong to the player or to toggle sneak.
-            if (ownedKey == null && keys.down(sneak)) return;
-            if (keys.physical(sneak)) {
-                if (ownedKey != null) yielded = true;
-                return;
-            }
             int forward = keys.axis(settings, keys.forward, keys.back);
             int left = keys.axis(settings, keys.left, keys.right);
-            boolean assist = (enabled & SAFE_WALK) != 0;
-            if (!assist && forward < 0 && blockUse != null && (enabled & BRIDGE_ASSIST) != 0) {
+            // A diagonal follows the forward/backward setting. Strafe alone
+            // controls pure lateral movement. Bridge Assist has its own gate.
+            String heading = forward > 0 ? "forward" : forward < 0 ? "backward" : "strafe";
+            boolean assist = (enabled & SAFE_WALK) != 0 && preferences.on("safe_walk", heading);
+            if (!assist && forward < 0 && blockUse != null && (enabled & BRIDGE_ASSIST) != 0
+                    && (left == 0 || preferences.on("bridge_assist", "diagonal"))) {
                 try {
                     assist = blockUse.placing(keys, player, settings);
                 } catch (InvocationTargetException transientStack) {
@@ -74,6 +77,15 @@ final class EdgeWalk {
             }
             if (!assist || (forward == 0 && left == 0) || !keys.atLedge(player, world, forward, left)) {
                 release();
+                return;
+            }
+            // A hold can also predate the approach. Remember that handoff
+            // until the player moves away, so letting go stays effective.
+            if (keys.physical(sneak) || (ownedKey == null && keys.down(sneak))) {
+                ownedKey = sneak;
+                owner = player;
+                ownerWorld = world;
+                yielded = true;
                 return;
             }
             // If the player or another control cancelled our hold, wait until
@@ -180,7 +192,9 @@ final class EdgeWalk {
             Object caps = capabilities.get(player);
             return focus.getBoolean(mc) && screen.get(mc) == null && grounded.getBoolean(player)
                     && caps != null && !flying.getBoolean(caps) && riding.get(player) == null
-                    && !down(jump.get(settings)) && (Boolean) alive.invoke(player)
+                    && forward.get(settings) != null && back.get(settings) != null
+                    && left.get(settings) != null && right.get(settings) != null
+                    && jump.get(settings) != null && !down(jump.get(settings)) && (Boolean) alive.invoke(player)
                     && !(Boolean) spectator.invoke(player) && !(Boolean) water.invoke(player)
                     && !(Boolean) lava.invoke(player);
         }
@@ -218,7 +232,8 @@ final class EdgeWalk {
         }
 
         boolean placing(Keys keys, Object player, Object settings) throws ReflectiveOperationException {
-            if (!keys.down(use.get(settings))) return false;
+            Object action = use.get(settings);
+            if (action == null || !keys.down(action)) return false;
             Object stack = held.invoke(player);
             return stack != null && size.getInt(stack) > 0 && block.isInstance(item.invoke(stack));
         }

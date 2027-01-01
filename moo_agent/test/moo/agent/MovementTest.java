@@ -2,6 +2,8 @@ package moo.agent;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Deterministic tests against the synthetic classes compiled from FakeGameMain.java. */
 public final class MovementTest {
@@ -66,11 +68,85 @@ public final class MovementTest {
         control.release();
         check(!running(player), "Did not release a module-owned sprint");
         check(!(Boolean) get(sprintKey, "h") && !control.jumping(settings), "Stuck key");
+        configuredMovement(control, player, settings);
+        temporaryState(control, player, settings);
         System.out.println("Movement ground, cancellation, jump and manual ownership checks passed");
+    }
+
+    private static void configuredMovement(Movement control, Object player, Object settings) throws Exception {
+        Map<String, String> values = new HashMap<>();
+        values.put("visual_sprint_min_food", "12");
+        values.put("visual_no_jump_delay_delay", "4");
+        control.configure(ModuleOptions.parse(values));
+        Object food = get(player, "food");
+        set(food, "level", 11);
+        control.tick(player, settings, true, true);
+        check(!running(player), "Ignored minimum hunger level");
+        set(food, "level", 12);
+        control.tick(player, settings, true, true);
+        check(running(player), "Hunger threshold should be inclusive");
+        set(food, "level", 11);
+        control.tick(player, settings, true, true);
+        check(!running(player), "Owned sprint kept running below the configured threshold");
+        set(player, "sprinting", true);
+        control.tick(player, settings, true, true);
+        check(running(player), "Cancelled manual sprint because of a configured threshold");
+        set(player, "sprinting", false);
+
+        Object jumpKey = get(settings, "ac");
+        set(player, "bn", 8);
+        control.tick(player, settings, false, true);
+        check((Integer) get(player, "bn") == 8, "Cooldown changed without jump input");
+        set(jumpKey, "h", true);
+        control.tick(player, settings, false, true);
+        check((Integer) get(player, "bn") == 4, "Configured cooldown cap missing");
+        set(player, "bn", 2);
+        control.tick(player, settings, false, true);
+        check((Integer) get(player, "bn") == 2, "Increased a shorter cooldown");
+        control.configure(ModuleOptions.defaults());
+        control.tick(player, settings, false, true);
+        check((Integer) get(player, "bn") == 0 && (Integer) get(player, "jumps") == 0,
+                "Default cooldown changed or input generated");
+        set(jumpKey, "h", false);
+        control.tick(player, settings, true, false);
+        check(running(player), "Default hunger threshold did not return");
+        control.release();
     }
 
     private static boolean running(Object player) throws Exception {
         return (Boolean) get(player, "sprinting");
+    }
+
+    private static void temporaryState(Movement control, Object player, Object settings) throws Exception {
+        Object food = get(player, "food");
+        control.tick(player, settings, true, true);
+        check(running(player), "Missing sprint before transient state");
+        set(player, "food", null);
+        control.tick(player, settings, true, true);
+        check(!running(player) && control.supportsSprint(), "Missing hunger state retired sprint");
+        set(player, "food", food);
+        for (String name : new String[]{"ac", "ad", "ae"}) {
+            Object key = get(settings, name);
+            control.tick(player, settings, true, true);
+            check(running(player), "Did not recover sprint with " + name);
+            set(settings, name, null);
+            control.tick(player, settings, true, true);
+            check(!running(player) && control.supportsSprint() && control.supportsNoJumpDelay(),
+                    "Reloading a key left stale movement or disabled controls " + name);
+            set(settings, name, key);
+        }
+        Object jump = get(settings, "ac");
+        set(jump, "h", true);
+        set(player, "bn", 11);
+        control.tick(player, settings, false, true);
+        check((Integer) get(player, "bn") == 11, "Shortened a non-vanilla jump lock");
+        set(player, "bn", 10);
+        control.tick(player, settings, false, true);
+        check((Integer) get(player, "bn") == 0, "Cooldown did not recover after key replacement");
+        set(jump, "h", false);
+        control.tick(player, settings, true, true);
+        control.tick(null, null, false, false);
+        check(!running(player), "Player transition left our sprint enabled");
     }
 
     private static Field field(Object owner, String name) throws Exception {

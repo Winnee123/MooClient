@@ -41,6 +41,7 @@ pub const NOMBRES_HUD: [&str; 3] = ["watermark", "arraylist", "keystrokes"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hover {
+    Preferencia(usize),
     Pestana(usize),
     Volver,
     Cerrar,
@@ -122,6 +123,7 @@ pub fn layout_panel(w: i32, h: i32) -> PanelLayout {
 }
 
 pub struct HudPagina {
+    pub previa: Caja,
     /// Vista desplazable del HUD; la barra ocupa su canaleta derecha.
     pub area_lista: Caja,
     pub max_scroll: usize,
@@ -143,14 +145,24 @@ pub fn layout_hud_pagina(lp: &PanelLayout, scroll: usize) -> HudPagina {
     let max_scroll = (ALTO_HUD - c.alto()).max(0) as usize;
     let desplazamiento = scroll.min(max_scroll) as i32;
     let y = |n: i32| c.t + n - desplazamiento;
+    let derecha = if c.ancho() >= 660 {
+        c.l + c.ancho() * 41 / 100
+    } else {
+        c.r
+    };
+    let previa = if derecha < c.r {
+        Caja::nueva(derecha + 14, y(0), c.r, y(208))
+    } else {
+        Caja::default()
+    };
     let mut filas = [Caja::nueva(0, 0, 0, 0); 3];
     for (i, fila) in filas.iter_mut().enumerate() {
         let inicio = i as i32 * 54;
-        *fila = Caja::nueva(c.l, y(inicio), c.r, y(inicio + 48));
+        *fila = Caja::nueva(c.l, y(inicio), derecha, y(inicio + 48));
     }
-    let medio = (c.l + c.r) / 2;
+    let medio = (c.l + derecha) / 2;
     let editar = Caja::nueva(c.l, y(166), medio - 6, y(208));
-    let restablecer = Caja::nueva(medio + 6, y(166), c.r, y(208));
+    let restablecer = Caja::nueva(medio + 6, y(166), derecha, y(208));
     let etiqueta = Caja::nueva(c.l, y(222), c.r, y(244));
     let mut muestras = [Caja::nueva(0, 0, 0, 0); 8];
     for (i, muestra) in muestras.iter_mut().enumerate() {
@@ -165,6 +177,7 @@ pub fn layout_hud_pagina(lp: &PanelLayout, scroll: usize) -> HudPagina {
         *pista = Caja::nueva(c.l + 24, cy - 6, c.r - 44, cy + 6);
     }
     HudPagina {
+        previa,
         area_lista,
         max_scroll,
         filas,
@@ -186,6 +199,7 @@ pub struct FilaModulo {
 /// muestran quedan vacías y, por tanto, tampoco reciben eventos.
 #[derive(Default)]
 pub struct ModulosPagina {
+    pub preferencias: [Caja; 4],
     pub filas: Vec<FilaModulo>,
     pub area_lista: Caja,
     pub max_scroll: usize,
@@ -243,7 +257,10 @@ pub fn layout_modulos_pagina(
     }
     mp.area_lista = c;
     c.r -= 10;
-    let indices = indices_de(categoria);
+    let mut indices = indices_de(categoria);
+    if !cfg.visuales.fijados.is_empty() {
+        indices.sort_by_key(|&i| !cfg.visuales.fijados.contains(MODULOS[i].id));
+    }
     let columnas = if c.ancho() >= 440 { 2 } else { 1 };
     let alto =
         indices.len().div_ceil(columnas) as i32 * PASO_MODULO - (PASO_MODULO - ALTO_FILA_MODULO);
@@ -297,8 +314,23 @@ fn layout_detalle(c: Caja, id: &str, cfg: &Config, ritmo: bool, scroll: usize) -
     } else {
         Caja::nueva(c.l, r.b + 7, c.r, c.b)
     };
-    mp.detalles = d;
     let opciones = crate::visuales::opciones(id);
+    let mut d = d;
+    if (!opciones.is_empty() || matches!(id, "auto_clicker" | "aim_assist" | "jump_reset"))
+        && d.alto() > 90
+    {
+        let acciones: &[usize] = match id {
+            "gui" => &[0, 3],
+            "mod_overlay" => &[0, 2, 3],
+            _ => &[0, 1, 2, 3],
+        };
+        let x = |i| d.l + i * (d.ancho() + 4) / acciones.len() as i32;
+        for (n, &accion) in acciones.iter().enumerate() {
+            mp.preferencias[accion] = Caja::nueva(x(n as i32), d.b - 32, x(n as i32 + 1) - 4, d.b);
+        }
+        d.b -= 41;
+    }
+    mp.detalles = d;
     if !opciones.is_empty() {
         let area = Caja::nueva(d.l, d.t + if dos { 0 } else { 2 }, d.r, d.b);
         let paso = (area.alto() / opciones.len() as i32).clamp(52, 64);
@@ -474,6 +506,11 @@ pub fn hit_test_menu(
         let mp = layout_modulos_pagina(&lp, pestana, scroll, seleccion, cfg, ritmo);
         if mp.volver.contiene(x, y) {
             return Some(Hover::Volver);
+        }
+        for (n, c) in mp.preferencias.iter().enumerate() {
+            if c.contiene(x, y) {
+                return Some(Hover::Preferencia(n));
+            }
         }
         if let Some(i) = seleccion.filter(|&i| {
             mp.interruptor.contiene(x, y) && cfg.modulo_disponible(i) && MODULOS[i].id != "gui"

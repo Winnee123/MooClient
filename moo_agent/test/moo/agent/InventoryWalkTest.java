@@ -1,10 +1,16 @@
 package moo.agent;
 
+import java.util.Collections;
+
 /** Independent keyboard and screen fixtures. No native display required. */
 public final class InventoryWalkTest {
     static final class Window {
         static boolean focused = true;
-        static boolean isActive() { return focused; }
+        static boolean unavailable;
+        static boolean isActive() {
+            if (unavailable) throw new IllegalStateException("window is being recreated");
+            return focused;
+        }
     }
     static class Inventory {}
     static final class Search extends Inventory {}
@@ -67,6 +73,13 @@ public final class InventoryWalkTest {
         check(!forward.pressed, "Window focus loss left movement held");
         Window.focused = true;
         control.tick(game, player, settings, game.currentScreen, inventory);
+        Window.unavailable = true;
+        control.tick(game, player, settings, game.currentScreen, inventory);
+        check(!forward.pressed && control.supported() == (inventory | opposite),
+                "A transient window error left a movement key held or disabled both controls");
+        Window.unavailable = false;
+        control.tick(game, player, settings, game.currentScreen, inventory);
+        check(forward.pressed, "Inventory movement did not recover after the window returned");
         control.release();
         check(!forward.pressed, "Disabled inventory module left movement held");
         forward.input(true);
@@ -120,7 +133,52 @@ public final class InventoryWalkTest {
         game.currentScreen = new Object();
         control.tick(game, player, settings, game.currentScreen, inventory | opposite);
         check(!forward.pressed, "Synthesized movement on menu transition");
+        configureAxes();
         System.out.println("Inventory screen selection, physical input and opposite key tests passed");
+    }
+
+    private static void configureAxes() {
+        InventoryWalk control = new InventoryWalk(Game.class, Player.class, Settings.class,
+                Inventory.class, Window.class);
+        Game game = new Game();
+        Player player = new Player();
+        Settings settings = new Settings();
+        Key forward = settings.keyBindForward, back = settings.keyBindBack;
+        Key left = settings.keyBindLeft, right = settings.keyBindRight;
+        game.currentScreen = new Inventory();
+        forward.manual = left.manual = true;
+        control.configure(ModuleOptions.parse(Collections.singletonMap("visual_inv_walk_forward_back", "0")));
+        control.tick(game, player, settings, game.currentScreen, InventoryWalk.INV_WALK);
+        check(!forward.pressed && left.pressed, "Forward inventory axis restriction");
+        control.configure(ModuleOptions.parse(Collections.singletonMap("visual_inv_walk_strafe", "0")));
+        control.tick(game, player, settings, game.currentScreen, InventoryWalk.INV_WALK);
+        check(forward.pressed && !left.pressed, "Inventory axis change left a held direction");
+        left.input(true);
+        control.tick(game, player, settings, game.currentScreen, InventoryWalk.INV_WALK);
+        control.release();
+        check(!forward.pressed && left.pressed, "Configured inventory controls stole manual input");
+
+        game.currentScreen = null;
+        game.inGameHasFocus = true;
+        forward.input(true);
+        control.configure(ModuleOptions.parse(Collections.singletonMap("visual_null_move_forward_back", "0")));
+        control.tick(game, player, settings, null, InventoryWalk.NULL_MOVE);
+        right.input(true);
+        back.input(true);
+        control.tick(game, player, settings, null, InventoryWalk.NULL_MOVE);
+        check(forward.pressed && back.pressed && !left.pressed && right.pressed,
+                "Forward pair should remain manual when disabled");
+        control.configure(ModuleOptions.parse(Collections.singletonMap("visual_null_move_strafe", "0")));
+        control.tick(game, player, settings, null, InventoryWalk.NULL_MOVE);
+        check(left.pressed && right.pressed, "Disabled lateral axis did not restore real input");
+        back.input(false);
+        control.tick(game, player, settings, null, InventoryWalk.NULL_MOVE);
+        back.input(true);
+        control.tick(game, player, settings, null, InventoryWalk.NULL_MOVE);
+        check(!forward.pressed && back.pressed && left.pressed && right.pressed,
+                "Lateral restriction affected the other axis");
+        control.release();
+        check(forward.pressed && back.pressed, "Configured Null Move did not release");
     }
 
     private static void check(boolean ok, String message) {

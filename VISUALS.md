@@ -12,9 +12,28 @@ Con el juego y el launcher de Lunar cerrados, abre el EXE actualizado y seleccio
 
 **GUI · Keystrokes** mantiene el acceso al editor del HUD con clic izquierdo. El clic derecho abre sus siete controles.
 
+## Latencia y diagnóstico en Others
+
+Abre **Others → Ping Fix** con clic derecho para ajustar el indicador de latencia en la parte inferior del HUD.
+
+| Control | Opciones | Valor inicial |
+| --- | --- | --- |
+| Posición | Derecha, centro o izquierda | Derecha |
+| Fondo | Mostrar u ocultar el fondo | Visible |
+| Color | Acento del HUD, paleta o color hexadecimal | Acento del HUD |
+| Tamaño del texto | De 11 a 20 px | 14 px |
+
+La vista previa usa una cifra de ejemplo. En partida, Ping Fix lee la latencia de la lista de jugadores. Si llega el estado del juego y falta una medición válida, muestra **ping —**. Una lectura de **0 ms** requiere que el juego comunique ese valor. El indicador solo muestra la medición.
+
+Activa **Others → Debug** para ver si llegan datos del juego. Su ajuste **visuals status** empieza activado. El recuento corresponde a los marcadores recibidos antes de aplicar los filtros del HUD. Si se reciben jugadores pero no ves un marco, revisa **Player ESP → bounding box**, el alcance y los filtros de lista, amigos y equipo. Consulta la [guía de diagnóstico](MODULES.md#vista-y-hud) para distinguir una escena vacía de una desconexión.
+
+## Lectura de las etiquetas
+
+El color de la vida pasa de rojo a verde según la proporción de salud que le queda al personaje. La distancia y la unidad de latencia usan un tono secundario. El HUD aclara los textos muy oscuros para mantener el contraste con el fondo. Los marcos conservan el color elegido.
+
 ## Comparación con el ZIP de Vape V4.21
 
-Hay **140 controles** repartidos en las 13 entradas configurables de Visuals. La cifra cuenta cada control de MooClient una vez, incluidos los dos accesos a controles del HUD y los ajustes propios. Un selector con varios estilos cuenta como un control. El recuento excluye Ping Fix, ubicado en Others.
+Hay **140 controles en 13 de las 16 entradas de Visuals**. La cifra cuenta cada control de MooClient una vez, incluidos los dos accesos a controles del HUD y los ajustes propios. Un selector con varios estilos cuenta como un control. Los cuatro ajustes de Ping Fix y el de Debug pertenecen a Others y se incluyen en el [recuento general](MODULES.md#ajustes-con-clic-derecho).
 
 | Entrada | Controles | Ajustes de MooClient | Correspondencia y límites |
 | --- | ---: | --- | --- |

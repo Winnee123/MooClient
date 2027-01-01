@@ -15,6 +15,7 @@ final class InventoryTools {
     private LocalChest.IdleInput input;
     private Object activeScreen, activePlayer, interruptedScreen;
     private long lastCheck;
+    private ModuleOptions options = ModuleOptions.defaults();
 
     InventoryTools(Class<?> minecraft, Class<?> player) {
         this(minecraft, player, null, null, null, null);
@@ -41,6 +42,10 @@ final class InventoryTools {
 
     int supported() {
         return game == null || input == null ? 0 : REFILL | INV_MANAGER;
+    }
+
+    void configure(ModuleOptions opts) {
+        options = opts == null ? ModuleOptions.defaults() : opts;
     }
 
     boolean privateWorld(Object minecraft) {
@@ -81,8 +86,10 @@ final class InventoryTools {
             Object inventory = game.inventory.get(player);
             List<?> slots = game.checkedSlots(screen, inventory);
             if (slots == null) return;
-            if ((enabled & REFILL) != 0 && refill(slots)) return;
-            if ((enabled & INV_MANAGER) != 0) compact(minecraft, slots, game.selected.getInt(inventory));
+            int selected = game.selected.getInt(inventory);
+            if (selected < 0 || selected >= END - BAR) return;
+            if ((enabled & REFILL) != 0 && refill(minecraft, slots, selected)) return;
+            if ((enabled & INV_MANAGER) != 0) compact(minecraft, slots, selected);
         } catch (InvocationTargetException interruptedWindow) {
             release();
             interruptedScreen = screen;
@@ -94,13 +101,23 @@ final class InventoryTools {
         }
     }
 
-    private boolean refill(List<?> slots) throws ReflectiveOperationException {
+    private boolean readyToSwap(Object minecraft, List<?> slots, int selected) throws ReflectiveOperationException {
+        if (activePlayer == null || activeScreen == null || !game.ready(minecraft, activePlayer, activeScreen)) return false;
+        Object inventory = game.inventory.get(activePlayer);
+        return selected == game.selected.getInt(inventory)
+                && slots == game.checkedSlots(activeScreen, inventory) && input.idle();
+    }
+
+    private boolean refill(Object minecraft, List<?> slots, int selected) throws ReflectiveOperationException {
+        int threshold = options.get("refill", "threshold");
         for (int bar = BAR; bar < END; bar++) {
             Object target = game.stack.invoke(slots.get(bar));
             if (target == null) continue;
             int largest = game.count.getInt(target), limit = (Integer) game.limit.invoke(target);
-            if (largest <= 0 || largest >= limit) continue;
+            if (largest <= 0 || largest >= limit || largest * 100L > limit * (long) threshold) continue;
+            int original = largest;
             int source = -1;
+            Object chosen = null;
             for (int i = PACK; i < BAR; i++) {
                 Object candidate = game.stack.invoke(slots.get(i));
                 if (candidate == null) continue;
@@ -108,10 +125,16 @@ final class InventoryTools {
                 if (count > largest && count <= limit && game.sameKind(candidate, target)) {
                     largest = count;
                     source = i;
+                    chosen = candidate;
                 }
             }
             if (source >= 0) {
-                game.swap(activeScreen, slots, source, bar);
+                if (target == game.stack.invoke(slots.get(bar)) && chosen == game.stack.invoke(slots.get(source))
+                        && game.count.getInt(target) == original && game.count.getInt(chosen) == largest
+                        && readyToSwap(minecraft, slots, selected)) {
+                    game.swap(activeScreen, slots, source, bar);
+                }
+                // A stale snapshot also ends this sample. Never pass it on to compaction.
                 return true;
             }
         }
@@ -119,7 +142,6 @@ final class InventoryTools {
     }
 
     private void compact(Object minecraft, List<?> slots, int selected) throws ReflectiveOperationException {
-        if (selected < 0 || selected >= END - BAR) return;
         int spare = BAR;
         while (spare < END && (spare == BAR + selected || game.stack.invoke(slots.get(spare)) != null)) spare++;
         if (spare == END) return;
@@ -127,17 +149,18 @@ final class InventoryTools {
         // Fill the earliest gap from the next occupied slot, preserving order.
         // A spare number key keeps the mouse cursor empty even if the screen closes.
         int gap = -1;
-        for (int i = PACK; i < BAR; i++) {
+        int end = Math.min(BAR, PACK + 9 * options.get("inv_manager", "rows"));
+        for (int i = PACK; i < end; i++) {
             Object stack = game.stack.invoke(slots.get(i));
             if (stack == null) {
                 if (gap < 0) gap = i;
             } else if (gap >= 0) {
                 int count = game.count.getInt(stack);
-                if (count <= 0 || count > (Integer) game.limit.invoke(stack)) return;
+                if (count <= 0 || count > (Integer) game.limit.invoke(stack)
+                        || stack != game.stack.invoke(slots.get(i)) || game.stack.invoke(slots.get(spare)) != null
+                        || !readyToSwap(minecraft, slots, selected)) return;
                 game.swap(activeScreen, slots, i, spare);
-                if (!game.ready(minecraft, activePlayer, activeScreen)
-                        || !input.idle() || selected != game.selected.getInt(game.inventory.get(activePlayer))
-                        || slots != game.checkedSlots(activeScreen, game.inventory.get(activePlayer))) return;
+                if (!readyToSwap(minecraft, slots, selected)) return;
                 Object moved = game.stack.invoke(slots.get(spare));
                 if (moved != null && count == game.count.getInt(moved) && game.sameKind(stack, moved)
                         && game.stack.invoke(slots.get(i)) == null && game.stack.invoke(slots.get(gap)) == null) {

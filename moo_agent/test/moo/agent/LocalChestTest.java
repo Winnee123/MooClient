@@ -10,9 +10,67 @@ public final class LocalChestTest {
         check(new LocalChest(Object.class, Object.class).supported() == 0, "unknown layout");
         transfer(27);
         transfer(54);
+        configuredDelay();
+        changingWindow();
         guards();
         interruption();
         System.out.println("LocalChestTest passed");
+    }
+
+    private static void changingWindow() {
+        Game g = new Game();
+        g.s.a = null;
+        g.tick(0);
+        check(g.helper.supported() == LocalChest.CHEST_STEALER, "transient target type disabled future chests");
+        g.s.a = Target.BLOCK;
+        g.c.mode = null;
+        g.tick(50);
+        check(g.helper.supported() == LocalChest.CHEST_STEALER, "transient mode disabled future chests");
+        g.c.mode = Mode.SURVIVAL;
+        g.tick(100);
+        g.open(27);
+        g.tick(150);
+        g.tick(400);
+        check(g.clicks == 1, "failed to recover after valid observations");
+
+        Game stale = new Game();
+        stale.tick(0);
+        stale.open(27);
+        stale.tick(50);
+        stale.m.h.c.get(1).item.onRead = () -> Input.focus = false;
+        stale.tick(300);
+        Input.focus = true;
+        stale.tick(600);
+        check(stale.clicks == 0, "focus lost during validation must disarm the window");
+    }
+
+    private static void configuredDelay() {
+        Game g = new Game();
+        g.helper.configure(ModuleOptions.parse(java.util.Collections.singletonMap("visual_chest_stealer_delay_ms", "450")));
+        g.tick(0);
+        g.open(27);
+        g.tick(50);
+        g.tick(499);
+        check(g.clicks == 0, "custom opening delay");
+        g.tick(500);
+        check(g.clicks == 1, "first click at configured delay");
+        g.helper.configure(ModuleOptions.parse(java.util.Collections.singletonMap("visual_chest_stealer_delay_ms", "9999")));
+        g.tick(1999);
+        check(g.clicks == 1, "new delay applies to the currently open chest");
+        g.tick(2000);
+        check(g.clicks == 2, "delay should be bounded at 1500 ms");
+        Game idle = new Game();
+        idle.helper.configure(ModuleOptions.parse(java.util.Collections.singletonMap("visual_chest_stealer_delay_ms", "0")));
+        idle.tick(0);
+        idle.open(27);
+        idle.tick(50);
+        Input.button = 0;
+        idle.tick(250);
+        Input.button = -1;
+        idle.tick(499);
+        check(idle.clicks == 0, "manual input must restart the minimum delay");
+        idle.tick(500);
+        check(idle.clicks == 1, "minimum delay after manual input");
     }
 
     private static void transfer(int size) {
@@ -230,7 +288,14 @@ public final class LocalChestTest {
         public String k() { return type; }
         public int o_() { return size; }
     }
-    static final class Stack { public int b = 1; public int c() { return 64; } }
+    static final class Stack {
+        public int b = 1;
+        Runnable onRead;
+        public int c() {
+            if (onRead != null) onRead.run();
+            return 64;
+        }
+    }
     static final class Slot {
         public Object d;
         public int e;

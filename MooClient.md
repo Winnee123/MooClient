@@ -42,6 +42,22 @@ Con el juego en primer plano y el menú cerrado, el HUD renueva cada 250 ms
 deseleccionar MooClient revoca los permisos. Si el proceso deja de responder,
 la señal caduca a los 750 ms de la última renovación.
 
+### HUD y ajustes
+
+Abre el menú con **Shift derecho**. En **HUD**, activa la marca, la lista de
+módulos y el teclado. En ventanas amplias, el paisaje de ejemplo muestra los
+cambios de color y visibilidad. Pulsa **Edit HUD** para mover los elementos
+sobre el juego. **Reset positions** recupera sus ubicaciones originales.
+
+En las demás pestañas, haz **clic derecho** sobre una fila para ver los ajustes
+o consultar su disponibilidad. En los módulos disponibles, el icono de
+deslizadores también abre los ajustes. El interruptor activa y desactiva el módulo.
+En **Visuals**, la fila **GUI · Keystrokes** abre el HUD con clic izquierdo
+y los ajustes del teclado con clic derecho.
+
+El [catálogo de módulos](MODULES.md) detalla los ajustes de cada pestaña,
+las restricciones por tipo de partida y las entradas que faltan por implementar.
+
 ### Controles de combate y movimiento
 
 - En **Combat → Aim Assist**, el modo **Silent** gira la cámara de forma
@@ -102,6 +118,8 @@ abrir el menú, cambiar de ventana o perder la conexión.
 
 Con **Activo · básico v5** siguen disponibles Player ESP y los marcadores
 que anuncie la partida. El protocolo 6 amplía los [ajustes de Visuals](VISUALS.md) por clic derecho.
+El protocolo 7 conserva ese formato de imagen y aplica también los nuevos ajustes de módulos.
+Si aparece **Activo · anterior v6**, las preferencias nuevas se guardan para el próximo inicio con el puente 7.
 Los marcadores usan este protocolo para distinguir los tipos de objeto,
 contenedor y proyectil y para mostrar información opcional en las etiquetas.
 Si el HUD indica **update**, el agente carece de soporte para esa función.

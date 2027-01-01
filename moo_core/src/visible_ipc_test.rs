@@ -12,6 +12,7 @@ use std::{
 #[ignore = "requires MOO_AGENT_JAR and MOO_HUD_CLASSES after packaging the JNI runtime"]
 fn java_hud_ipc() {
     comprobar_hud(6);
+    comprobar_hud(crate::BRIDGE_PROTOCOL);
 }
 
 #[test]

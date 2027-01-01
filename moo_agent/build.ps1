@@ -99,6 +99,7 @@ if ($Test) {
 
     & javac -source 8 -target 8 -encoding UTF-8 -d $testClasses `
         (Join-Path $root 'src/moo/agent/AgentSettings.java') `
+        (Join-Path $root 'src/moo/agent/ModuleOptions.java') `
         (Join-Path $root 'test/moo/agent/AgentSettingsTest.java')
     if ($LASTEXITCODE -ne 0) { throw 'Agent settings test compilation failed' }
     & java -cp $testClasses moo.agent.AgentSettingsTest

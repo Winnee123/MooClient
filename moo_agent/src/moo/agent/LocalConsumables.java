@@ -14,6 +14,7 @@ final class LocalConsumables {
     private int previous, selected, mode, attempted;
     private long readyAt, started;
     private boolean consuming;
+    private ModuleOptions config = ModuleOptions.defaults();
 
     LocalConsumables(Class<?> minecraft, Class<?> player, Class<?> settings) {
         try {
@@ -25,6 +26,10 @@ final class LocalConsumables {
 
     int supported() {
         return game == null ? 0 : AUTO_SOUP | AUTO_POT;
+    }
+
+    void configure(ModuleOptions opts) {
+        config = opts == null ? ModuleOptions.defaults() : opts;
     }
 
     void tick(Object minecraft, Object player, Object settings, int enabled, long nowMs) {
@@ -57,7 +62,8 @@ final class LocalConsumables {
             }
 
             int slot = game.selected.getInt(inv);
-            int needed = game.needed(player, allowed);
+            boolean selectedOnly = config.on("auto_soup", "selected_only");
+            int needed = game.needed(player, allowed, config.get("auto_pot", "health"));
             attempted &= needed;
             Object[] stacks = (Object[]) game.contents.get(inv);
             if (slot < 0 || slot >= 9 || stacks == null || stacks.length < 9) {
@@ -77,6 +83,7 @@ final class LocalConsumables {
                 long elapsed = nowMs - started;
                 if (inUse == held) consuming = true;
                 if ((needed & mode) == 0 || stacks[slot] != held || game.kind(held) != mode
+                        || (mode == AUTO_SOUP && selectedOnly && previous != selected)
                         || !game.pressed.getBoolean(use) || elapsed < 0 || elapsed >= TIMEOUT_MS
                         || (inUse != null && inUse != held)
                         || (inUse == null && (consuming || elapsed >= START_MS || !game.clear(minecraft)))) {
@@ -93,21 +100,37 @@ final class LocalConsumables {
             if (wanted == 0 || nowMs < readyAt) return;
 
             // Prefer healing, then food. Inspect only the nine visible slots.
-            int choice = -1;
+            int choice = -1, chosenKind = 0;
+            Object candidate = null;
             for (int i = 0; i < 9; i++) {
+                int allowedHere = selectedOnly && i != 0 ? wanted & ~AUTO_SOUP : wanted;
+                if (allowedHere == 0) break;
                 int index = (slot + i) % 9;
-                int kind = game.kind(stacks[index]) & wanted;
-                if (kind == AUTO_POT) {
+                Object stack = stacks[index];
+                int kind = game.kind(stack) & allowedHere;
+                if (kind == AUTO_POT || (kind == AUTO_SOUP && choice < 0)) {
                     choice = index;
-                    break;
+                    chosenKind = kind;
+                    candidate = stack;
+                    if (kind == AUTO_POT) break;
                 }
-                if (kind == AUTO_SOUP && choice < 0) choice = index;
             }
             if (choice < 0) return;
+            // A changing stack must not press Use with mode == 0. That state
+            // has no ownership record and stop() could never release the key.
+            if (game.kind(candidate) != chosenKind || game.contents.get(inv) != stacks
+                    || stacks[choice] != candidate || game.inventory.get(player) != inv
+                    || game.selected.getInt(inv) != slot || game.world.get(minecraft) != world
+                    || game.use.get(settings) != key || game.pressed.getBoolean(key)
+                    || game.intervening(settings, key) || !game.ready(minecraft, player, settings)
+                    || game.using.invoke(player) != null || !game.clear(minecraft)) {
+                readyAt = nowMs + IDLE_MS;
+                return;
+            }
             previous = slot;
             selected = choice;
-            held = stacks[choice];
-            mode = game.kind(held);
+            held = candidate;
+            mode = chosenKind;
             attempted |= mode; // One attempt per hunger or low-health episode.
             started = nowMs;
             if (choice != slot) game.selected.setInt(inv, choice);
@@ -226,22 +249,23 @@ final class LocalConsumables {
         }
 
         boolean busy(Object key) throws ReflectiveOperationException {
-            return pressed.getBoolean(key) || manual(key);
+            return key == null || pressed.getBoolean(key) || manual(key);
         }
 
         boolean intervening(Object settings, Object key) throws ReflectiveOperationException {
-            if (manual(key) || busy(attack.get(settings)) || busy(drop.get(settings))
-                    || busy(pick.get(settings))) return true;
-            for (Object slot : (Object[]) hotbar.get(settings)) if (busy(slot)) return true;
+            Object[] slots = (Object[]) hotbar.get(settings);
+            if (slots == null || slots.length != 9 || manual(key) || busy(attack.get(settings))
+                    || busy(drop.get(settings)) || busy(pick.get(settings))) return true;
+            for (Object slot : slots) if (busy(slot)) return true;
             return false;
         }
 
-        int needed(Object player, int allowed) throws ReflectiveOperationException {
+        int needed(Object player, int allowed, int healthPercent) throws ReflectiveOperationException {
             int result = 0;
             if ((allowed & AUTO_SOUP) != 0 && (Boolean) canEat.invoke(player, false)) result |= AUTO_SOUP;
             if ((allowed & AUTO_POT) != 0) {
                 float hp = (Float) health.invoke(player), max = (Float) maximum.invoke(player);
-                if (Float.isFinite(max) && hp > 0 && hp <= max * 0.5f) result |= AUTO_POT;
+                if (Float.isFinite(max) && hp > 0 && hp * 100.0 <= max * (double) healthPercent) result |= AUTO_POT;
             }
             return result;
         }

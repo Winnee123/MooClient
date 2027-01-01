@@ -7,7 +7,7 @@ import java.lang.reflect.Modifier;
 /** Controls only the client clock while playing in a private integrated world. */
 final class LocalTimer {
     private final Binding binding;
-    private Object owner, level, server, clock;
+    private Object owner, level, server, player, clock;
     private float applied = 1.0f;
     private boolean displaced;
 
@@ -34,13 +34,15 @@ final class LocalTimer {
         try {
             Object integrated = binding.privateServer(game, world);
             Object current = integrated == null ? null : binding.timer.get(game);
-            if (current == null || (clock != null && (current != clock || owner != game
+            Object local = binding.player.get(game);
+            if (current == null || local == null || (clock != null && (current != clock || owner != game || player != local
                     || world != level || server != integrated))) {
                 release();
                 return;
             }
             if (displaced) return;
             owner = game;
+            player = local;
             level = world;
             server = integrated;
             clock = current;
@@ -68,7 +70,7 @@ final class LocalTimer {
         } catch (IllegalAccessException | RuntimeException | LinkageError unavailable) {
             // Never try to restore a different clock after a world change.
         } finally {
-            owner = level = server = clock = null;
+            owner = level = server = player = clock = null;
             applied = 1.0f;
             displaced = false;
         }
@@ -98,7 +100,7 @@ final class LocalTimer {
         }
 
         Object privateServer(Object game, Object expectedWorld) throws ReflectiveOperationException {
-            if (world.get(game) != expectedWorld || player.get(game) == null || screen.get(game) != null
+            if (world.get(game) != expectedWorld || screen.get(game) != null
                     || !focus.getBoolean(game) || (Boolean) paused.invoke(game)
                     || !(Boolean) singleplayer.invoke(game)) return null;
             Object current = integrated.invoke(game);

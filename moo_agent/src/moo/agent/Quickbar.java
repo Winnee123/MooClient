@@ -12,6 +12,7 @@ final class Quickbar {
     private Bar bar;
     private Tools tools;
     private Swords swords;
+    private ModuleOptions preferences = ModuleOptions.defaults();
     private Object owner;
     private int original, expected, selection;
     private boolean manual;
@@ -43,10 +44,20 @@ final class Quickbar {
         return bar == null ? 0 : (tools == null ? 0 : AUTO_TOOL) | (swords == null ? 0 : AUTO_WEAPON);
     }
 
+    void configure(ModuleOptions opts) {
+        preferences = opts == null ? ModuleOptions.defaults() : opts;
+    }
+
+    private boolean restoreSelection() {
+        if (selection == AUTO_TOOL) return preferences.on("auto_tool", "restore");
+        if (selection == AUTO_WEAPON) return preferences.on("auto_weapon", "restore");
+        return true;
+    }
+
     void tick(Object minecraft, Object player, int enabled, boolean attacking,
               boolean mining, boolean pointingAtPlayer) {
         int allowed = enabled & supported();
-        if (!attacking || allowed == 0 || minecraft == null || player == null) {
+        if (allowed == 0 || minecraft == null || player == null || (!attacking && owner == null)) {
             release();
             return;
         }
@@ -54,6 +65,12 @@ final class Quickbar {
         try {
             Object inventory = bar.inventory.get(player);
             if (owner != inventory) release();
+            if (!attacking) {
+                // Only a normal button release may leave our slot selected.
+                // Disabling, losing focus and changing worlds still restore it.
+                release((allowed & selection) == 0 || restoreSelection());
+                return;
+            }
             if (inventory == null || manual) return;
             int current = bar.selected.getInt(inventory);
             if (owner == null) {
@@ -68,7 +85,8 @@ final class Quickbar {
             }
             if (mode == 0) {
                 // Keep the sword through brief misses during one held attack.
-                if (selection == AUTO_WEAPON && !mining && (allowed & AUTO_WEAPON) != 0) return;
+                if (!mining && (allowed & selection) != 0
+                        && (selection == AUTO_WEAPON || !restoreSelection())) return;
                 select(original, 0);
                 return;
             }
@@ -107,9 +125,13 @@ final class Quickbar {
     }
 
     void release() {
+        release(true);
+    }
+
+    private void release(boolean restore) {
         if (owner == null) return;
         try {
-            if (!manual && expected != original && bar.selected.getInt(owner) == expected) {
+            if (restore && !manual && expected != original && bar.selected.getInt(owner) == expected) {
                 bar.selected.setInt(owner, original);
             }
         } catch (IllegalAccessException | RuntimeException | LinkageError unavailable) {
@@ -127,6 +149,7 @@ final class Quickbar {
         Object material = tools.material.invoke(block);
         if (material == null) return original;
         boolean requiresTool = !(Boolean) tools.bareHands.invoke(material);
+        int minimum = preferences.get("auto_tool", "min_durability");
         // A harvestable block needs a valid tool even at bare-hand speed.
         float best = requiresTool ? 0.0f : 1.0f;
         int result = original;
@@ -135,7 +158,7 @@ final class Quickbar {
             int slot = (original + i) % SLOTS;
             Object stack = stacks[slot];
             try {
-                Object item = bar.usableItem(stack);
+                Object item = bar.usableItem(stack, minimum);
                 if (item == null || (swords != null && swords.type.isInstance(item))) continue;
                 if (requiresTool && !(Boolean) tools.harvest.invoke(stack, block)) continue;
                 float speed = (Float) tools.strength.invoke(stack, block);
@@ -152,12 +175,13 @@ final class Quickbar {
     }
 
     private int swordSlot(Object[] stacks) throws ReflectiveOperationException {
+        int minimum = preferences.get("auto_weapon", "min_durability");
         float best = -1.0f;
         int result = original;
         for (int i = 0; i < SLOTS; i++) {
             int slot = (original + i) % SLOTS;
             try {
-                Object item = bar.usableItem(stacks[slot]);
+                Object item = bar.usableItem(stacks[slot], minimum);
                 if (!swords.type.isInstance(item)) continue;
                 if (slot == original) return original;
                 float damage = (Float) swords.damage.invoke(item);
@@ -192,12 +216,12 @@ final class Quickbar {
             durability = method(stack, int.class, "j", "getMaxDamage");
         }
 
-        Object usableItem(Object stack) throws ReflectiveOperationException {
+        Object usableItem(Object stack, int minimum) throws ReflectiveOperationException {
             if (stack == null || count.getInt(stack) <= 0) return null;
             Object item = getItem.invoke(stack);
             if (item == null) return null;
             if ((Boolean) damageable.invoke(stack)
-                    && (Integer) durability.invoke(stack) - (Integer) damage.invoke(stack) <= 1) return null;
+                    && (Integer) durability.invoke(stack) - (Integer) damage.invoke(stack) < minimum) return null;
             return item;
         }
     }

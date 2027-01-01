@@ -28,8 +28,11 @@ public final class TargetRulesTest {
     public static class Local extends Player {}
     public static class Remote extends Player {}
     public static class Key {
-        boolean down;
-        public boolean isKeyDown() { return down; }
+        boolean down, unavailable;
+        public boolean isKeyDown() {
+            if (unavailable) throw new IllegalStateException("changing key");
+            return down;
+        }
     }
     public static class Settings {
         public Key keyBindPickBlock = new Key();
@@ -45,10 +48,86 @@ public final class TargetRulesTest {
         new TargetRulesTest().support();
         new TargetRulesTest().teamsAndAge();
         new TargetRulesTest().friends();
+        new TargetRulesTest().inputRecovery();
         new TargetRulesTest().session();
         new TargetRulesTest().frameDelay();
         new TargetRulesTest().weapons();
+        new TargetRulesTest().preferences();
         System.out.println("TargetRulesTest OK");
+    }
+
+    private void inputRecovery() {
+        pick(target, false);
+        pick(target, true);
+        rules.tick(world, local, null, null, 0);
+        check(rules.pollNotice().isEmpty(), "old notice survived deactivation");
+        pick(target, false);
+        options.keyBindPickBlock.unavailable = true;
+        pick(target, true);
+        options.keyBindPickBlock.unavailable = false;
+        pick(target, true);
+        check((rules.supported() & TargetRules.FRIENDS) != 0 && !rules.eligible(local, target),
+                "a failed sample must not drop friend protection");
+        pick(target, false);
+        pick(target, true);
+        check(rules.eligible(local, target) && "Friend removed".equals(rules.pollNotice()),
+                "fresh press after a failed sample");
+    }
+
+    private void preferences() {
+        java.util.Map<String, String> values = new java.util.HashMap<>();
+        values.put("visual_teams_require_team", "1");
+        values.put("visual_anti_bot_min_ticks", "80");
+        values.put("visual_weapons_sword", "0");
+        values.put("visual_friends_notify", "0");
+        rules.configure(ModuleOptions.parse(values));
+        rules.tick(world, local, options, null, TargetRules.TEAM);
+        check(!rules.eligible(local, target), "teams required for both");
+        local.team = "blue";
+        check(!rules.eligible(local, target), "target needs a team");
+        target.team = "red";
+        local.team = null;
+        check(!rules.eligible(local, target), "local player needs a team");
+        local.team = "blue";
+        check(rules.eligible(local, target), "distinct teams");
+        target.team = "BLUE";
+        check(!rules.eligible(local, target), "original team protection still applies");
+        rules.tick(world, local, options, null, TargetRules.ANTI_BOT);
+        target.ticksExisted = 79;
+        check(!rules.eligible(local, target) && rules.hudFlags(target) == 1, "custom minimum age");
+        target.ticksExisted = 80;
+        check(rules.eligible(local, target) && rules.hudFlags(target) == 0, "exact age threshold");
+        pick(target, false);
+        pick(target, true);
+        check(!rules.eligible(local, target) && rules.pollNotice().isEmpty(), "silent addition");
+        values.put("visual_friends_lock", "1");
+        rules.configure(ModuleOptions.parse(values));
+        pick(target, false);
+        pick(target, true);
+        check(rules.hudFlags(target) == 2 && !rules.eligible(local, target), "locked list remains active");
+        values.put("visual_friends_lock", "0");
+        rules.configure(ModuleOptions.parse(values));
+        pick(target, true);
+        check(rules.hudFlags(target) == 2, "unlock must not consume a held key");
+        pick(target, false);
+        pick(target, true);
+        check(rules.hudFlags(target) == 0 && rules.pollNotice().isEmpty(), "silent removal");
+        rules.tick(world, local, options, null, TargetRules.WEAPONS);
+        local.stack = new Stack();
+        local.stack.item = new Sword();
+        check(!rules.weaponAllowed(local), "sword filter");
+        local.stack.item = new Axe();
+        check(rules.weaponAllowed(local), "axe independent of sword");
+        values.put("visual_weapons_axe", "0");
+        rules.configure(ModuleOptions.parse(values));
+        check(!rules.weaponAllowed(local), "both disabled");
+        local.stack.item = new Sword();
+        check(!rules.weaponAllowed(local), "no permissive fallback");
+        values.put("visual_weapons_sword", "1");
+        rules.configure(ModuleOptions.parse(values));
+        check(rules.weaponAllowed(local), "sword independent of axe");
+        local.stack.item = new Axe();
+        check(!rules.weaponAllowed(local), "axe filter");
     }
 
     private void frameDelay() {

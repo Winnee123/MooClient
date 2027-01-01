@@ -1,6 +1,7 @@
 package moo.agent;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.Set;
@@ -9,16 +10,16 @@ import java.util.UUID;
 /** Game-thread filters. Friends are scoped to the current world and never persisted. */
 final class TargetRules {
     static final int TEAM = 128, FRIENDS = 256, ANTI_BOT = 512, WEAPONS = 1024;
-    private static final int MIN_TICKS = 20;
     private final Set<UUID> friends = new HashSet<UUID>();
     private final Class<?> playerType;
-    private final Method sameTeam, uuid, keyDown, held, item;
+    private final Method team, sameTeam, uuid, keyDown, held, item;
     private final Field ticks, pick, count;
     private final Class<?> sword, axe;
     private Object world;
     private int supported, enabled;
     private boolean armed;
     private String notice = "";
+    private ModuleOptions config = ModuleOptions.defaults();
 
     TargetRules(Class<?> minecraft, Class<?> player, Class<?> settings) {
         this(player, settings, null, null);
@@ -26,7 +27,7 @@ final class TargetRules {
 
     // Synthetic games can supply their own item classes.
     TargetRules(Class<?> player, Class<?> settings, Class<?> swordClass, Class<?> axeClass) {
-        Method team = method(player, "bO", "getTeam");
+        team = method(player, "bO", "getTeam");
         playerType = team == null ? player : team.getDeclaringClass();
         sameTeam = teamMethod(playerType);
         uuid = method(playerType, "aK", "getUniqueID");
@@ -53,14 +54,21 @@ final class TargetRules {
         return supported;
     }
 
+    void configure(ModuleOptions opts) {
+        config = opts == null ? ModuleOptions.defaults() : opts;
+        if (config.on("friends", "lock")) armed = false;
+        if (!config.on("friends", "notify")) notice = "";
+    }
+
     void tick(Object level, Object player, Object options, Object pointedPlayer, int flags) {
         if (world != level) {
             release();
             world = level;
         }
         enabled = level == null ? 0 : flags & supported;
-        if ((enabled & FRIENDS) == 0 || player == null || options == null) {
+        if ((enabled & FRIENDS) == 0 || player == null || options == null || config.on("friends", "lock")) {
             armed = false;
+            notice = "";
             return;
         }
         try {
@@ -76,11 +84,14 @@ final class TargetRules {
             if (!pressed || player == pointedPlayer || !playerType.isInstance(pointedPlayer)) return;
             UUID id = (UUID) uuid.invoke(pointedPlayer);
             if (!valid(id) || id.equals(uuid.invoke(player))) return;
-            if (friends.remove(id)) notice = "Friend removed";
-            else {
-                friends.add(id);
-                notice = "Friend added";
-            }
+            boolean removed = friends.remove(id);
+            if (!removed) friends.add(id);
+            if (config.on("friends", "notify")) notice = removed ? "Friend removed" : "Friend added";
+        } catch (InvocationTargetException changingKeyOrPlayer) {
+            // Retain the current world's protection but require a fresh key
+            // release before accepting any edit after a failed input sample.
+            armed = false;
+            notice = "";
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             armed = false;
             supported &= ~FRIENDS;
@@ -90,7 +101,11 @@ final class TargetRules {
     boolean eligible(Object player, Object target) {
         if (player == null || player == target || !playerType.isInstance(target)) return false;
         try {
-            if ((enabled & TEAM) != 0 && (Boolean) sameTeam.invoke(player, target)) return false;
+            if ((enabled & TEAM) != 0) {
+                if ((Boolean) sameTeam.invoke(player, target)) return false;
+                if (config.on("teams", "require_team")
+                        && (team == null || team.invoke(player) == null || team.invoke(target) == null)) return false;
+            }
             return filterFlags(target) == 0;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             return false;
@@ -110,7 +125,8 @@ final class TargetRules {
     private int filterFlags(Object target) throws ReflectiveOperationException {
         if ((enabled & (FRIENDS | ANTI_BOT)) == 0) return 0;
         UUID id = (UUID) uuid.invoke(target);
-        boolean bot = (enabled & ANTI_BOT) != 0 && (!valid(id) || ticks.getInt(target) < MIN_TICKS);
+        boolean bot = (enabled & ANTI_BOT) != 0
+                && (!valid(id) || ticks.getInt(target) < config.get("anti_bot", "min_ticks"));
         boolean friend = (enabled & FRIENDS) != 0 && friends.contains(id);
         return (bot ? 1 : 0) | (friend ? 2 : 0);
     }
@@ -122,7 +138,8 @@ final class TargetRules {
             Object stack = held.invoke(player);
             if (stack == null || count.getInt(stack) <= 0) return false;
             Object type = item.invoke(stack);
-            return sword.isInstance(type) || axe.isInstance(type);
+            return (config.on("weapons", "sword") && sword.isInstance(type))
+                    || (config.on("weapons", "axe") && axe.isInstance(type));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             return false;
         }

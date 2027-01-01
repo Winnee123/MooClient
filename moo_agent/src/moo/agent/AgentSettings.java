@@ -29,6 +29,7 @@ final class AgentSettings {
     final int fullbrightBrightness, antiDebuffReduction, fullbrightFadeMs;
     final boolean trajectoriesGhost;
     final DelayLimits delays;
+    final ModuleOptions modulesConfig;
     final int timerPercent;
 
     /** Caps on ticks already remaining. The upper bounds preserve ordinary game timing. */
@@ -48,7 +49,8 @@ final class AgentSettings {
                           int[] aim, int jumpDelayMs, int jumpMaxWaitMs,
                           int jumpChance, int jumpAccuracyMin, int jumpAccuracyMax,
                           int fullbrightBrightness, int antiDebuffReduction, int fullbrightFadeMs,
-                          boolean trajectoriesGhost, DelayLimits delays, int timerPercent) {
+                          boolean trajectoriesGhost, DelayLimits delays, int timerPercent, ModuleOptions modulesConfig) {
+        this.modulesConfig = modulesConfig;
         this.aimEnabled = (permissions & 1) != 0;
         this.jumpEnabled = (permissions & 2) != 0;
         this.sprintEnabled = (permissions & 4) != 0;
@@ -71,7 +73,7 @@ final class AgentSettings {
 
     static AgentSettings disabled() {
         return new AgentSettings(0, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180, 100, 100, 100,
-                1000, 100, 0, false, DelayLimits.DEFAULTS, 100);
+                1000, 100, 0, false, DelayLimits.DEFAULTS, 100, ModuleOptions.defaults());
     }
 
     static AgentSettings parse(String text, long permissions) {
@@ -111,7 +113,7 @@ final class AgentSettings {
                 number(values, "visual_anti_debuff_reduction", 100, 10, 100),
                 number(values, "visual_fullbright_fade_ms", 0, 0, 2000),
                 number(values, "visual_trajectories_ghost", 0, 0, 1) != 0, new DelayLimits(values),
-                number(values, "visual_timer_percent", 100, 25, 200));
+                number(values, "visual_timer_percent", 100, 25, 200), ModuleOptions.parse(values));
     }
 
     boolean sameAimConfiguration(AgentSettings other) {

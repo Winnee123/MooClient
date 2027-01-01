@@ -108,6 +108,11 @@ public final class LocalDelaysTest {
             delays.tick(game, player, all, false, false, false);
             check(game.rightClickDelayTimer == (original <= 4 ? Math.min(original, 2) : original));
         }
+        delays.configure(null);
+        game.leftClickCounter = 10;
+        game.rightClickDelayTimer = 4;
+        delays.tick(game, player, all, true, false, false);
+        check(delays.supported() == all && game.leftClickCounter == 0 && game.rightClickDelayTimer == 0);
     }
 
     private static void checkLiveUpdate() {

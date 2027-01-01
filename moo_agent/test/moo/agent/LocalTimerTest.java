@@ -79,6 +79,10 @@ public final class LocalTimerTest {
         timer.tick(game, game.theWorld, true, 60);
         check(game.timer.timerSpeed == 1f, "new integrated session");
         timer.tick(game, game.theWorld, true, 60);
+        game.thePlayer = new Object();
+        timer.tick(game, game.theWorld, true, 60);
+        check(game.timer.timerSpeed == 1f, "carried speed across player replacement");
+        timer.tick(game, game.theWorld, true, 60);
         Clock previous = game.timer;
         game.timer = new Clock();
         timer.tick(game, game.theWorld, true, 60);

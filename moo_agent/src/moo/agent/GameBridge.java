@@ -46,11 +46,13 @@ public final class GameBridge {
     private volatile boolean active = true;
     private volatile boolean tracking;
     private volatile boolean rendering;
+    private volatile boolean cleanupPending;
     private long nextFrameMs;
     private long nextIdlePollMs, nextSettingsMs;
     private long nextWorldMs;
     private AgentSettings snapshot = AgentSettings.disabled();
     private AgentSettings configuredAim;
+    private ModuleOptions configuredModules;
     private String publishedState;
     private long lastPublishMs;
     private int publishedModules;
@@ -130,7 +132,7 @@ public final class GameBridge {
                     || !queued.compareAndSet(false, true)) return;
             // Disk access stays on the scheduler. Never queue a backlog of
             // rotations while a slow frame is blocking the game thread.
-            if (now >= nextSettingsMs) {
+            if (!cleanupPending && now >= nextSettingsMs) {
                 snapshot = settings.refresh(now, processId);
                 nextSettingsMs = now + 45;
             }
@@ -154,7 +156,17 @@ public final class GameBridge {
             });
         } catch (Throwable failure) {
             queued.set(false);
-            fail("mapping_or_schedule", failure);
+            if (bindings == null || failure instanceof Error) {
+                fail("mapping_or_schedule", failure);
+                return;
+            }
+            // Do not destroy the context while the game still owns temporary inputs.
+            // The next accepted task can only release them. Never replay this snapshot.
+            tracking = rendering = false;
+            cleanupPending = true;
+            nextIdlePollMs = now + 200;
+            nextSettingsMs = 0;
+            publish("error_mapping_or_schedule");
         }
     }
 
@@ -162,8 +174,9 @@ public final class GameBridge {
         if (!active) return;
         try {
             long nowMs = elapsedMs();
-            if (nowMs - scheduledMs > MAX_TASK_AGE_MS) {
+            if (cleanupPending || nowMs - scheduledMs > MAX_TASK_AGE_MS) {
                 pauseDelayedTask(game, nowMs);
+                cleanupPending = false;
                 return;
             }
             boolean worldStep = (!tracking && !rendering) || nowMs >= nextWorldMs;
@@ -211,6 +224,11 @@ public final class GameBridge {
                 worldTicks++;
                 nextWorldMs = nowMs + 45;
                 nextFrameMs = nowMs + 16;
+                if (configuredModules != config.modulesConfig) {
+                    game.movement.configure(config.modulesConfig);
+                    game.locals.configure(config.modulesConfig);
+                    configuredModules = config.modulesConfig;
+                }
                 game.locals.configureTiming(config);
                 game.locals.tick(context, nowMs, minecraft, world, player, options, screen, pointed,
                         alive ? config.modules : 0, canMove, attacking, mining, usingItem,
@@ -375,7 +393,7 @@ public final class GameBridge {
             Path part = statusPath.resolveSibling("bridge.status.tmp");
             int movement = game == null ? 0 : bits(game.movement.supportsSprint(),
                     game.movement.supportsNoJumpDelay());
-            Files.write(part, ("protocol=6\nstate=" + state + "\nmovement=" + movement
+            Files.write(part, ("protocol=7\nstate=" + state + "\nmovement=" + movement
                     + "\nmodules=" + Integer.toUnsignedString(modules)
                     + "\npid=" + processId + "\nupdated_ms=" + now
                     + "\nworld_ticks=" + worldTicks

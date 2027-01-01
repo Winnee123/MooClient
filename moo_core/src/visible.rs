@@ -1,4 +1,4 @@
-//! One frame of first-person HUD annotations, local to this Windows session.
+//! One frame of visible HUD annotations, local to this Windows session.
 //! Pagefile-backed mapping, no world/player history. The agent is the sole
 //! writer. Sequence changes let the HUD discard partially written frames.
 use crate::{config::Config, grafico::*, hud, modules};
@@ -15,8 +15,9 @@ use windows_sys::Win32::{
     Graphics::Gdi::{
         CreateBitmap, CreatePatternBrush, CreatePen, CreateSolidBrush, DeleteObject, Ellipse,
         FillRect, GetStockObject, GetTextExtentPoint32W, IntersectClipRect, PatBlt, Polygon,
-        Polyline, RestoreDC, RoundRect, SaveDC, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-        DT_CENTER, DT_END_ELLIPSIS, FW_SEMIBOLD, HDC, HFONT, NULL_BRUSH, PS_SOLID, TRANSPARENT,
+        Polyline, RestoreDC, RoundRect, SaveDC, SelectObject, SetBkColor, SetBkMode,
+        SetDCBrushColor, SetDCPenColor, SetTextColor, TextOutW, DC_BRUSH, DC_PEN, DT_CENTER,
+        DT_END_ELLIPSIS, FW_SEMIBOLD, HDC, HFONT, NULL_BRUSH, PS_SOLID, TRANSPARENT,
     },
     System::Memory::*,
 };
@@ -28,6 +29,8 @@ pub(crate) const VISUALS: u32 = 0x1ff << 20;
 const MAX_ROWS: usize = 50; // 48 markers, one notice and one status
 const MAX_AGE: Duration = Duration::from_millis(300);
 const INK: u32 = rgb(12, 13, 19);
+const SILVER: u32 = rgb(178, 195, 216);
+const LIGHT: u32 = rgb(239, 245, 255);
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
     V4,
@@ -187,6 +190,7 @@ pub(crate) struct Screen {
     last: u32,
     mask: u32,
     frame: String,
+    preview: bool,
     received: Option<Instant>,
     retry: Option<Instant>,
 }
@@ -345,6 +349,7 @@ impl Screen {
         Self {
             mask: modules::extension(id),
             frame: rows.to_owned(),
+            preview: true,
             ..Self::default()
         }
     }
@@ -353,11 +358,43 @@ impl Screen {
         // The same type and switches as in a live frame, without reading the game.
         let kind = key.strip_suffix("_color").unwrap_or(key);
         let frame = match id {
+            // Vary one property of the synthetic scene so toggling filters
+            // and grouping is observable without changing any live permissions.
+            "player_esp" if key == "enemy" => {
+                "player,5000,5900,1600,5850,Alex,36,14|20|[Blue] Alex|||1|0".to_owned()
+            }
+            "player_esp" | "name_tags" if key == "hide_bots" => {
+                "player,5000,5900,1600,5850,Alex,36,14|20|[Blue] Alex|||0|0|1".to_owned()
+            }
+            "player_esp" | "name_tags" if key == "range" => {
+                "player,5000,5900,1600,5850,Alex,120,14|20|[Blue] Alex|||0|0".to_owned()
+            }
+            "name_tags" if key == "animal_range" => {
+                "animal,5000,8800,1200,200,Cow,120,8|10|Cow||Speed||".to_owned()
+            }
+            "name_tags" if key == "mob_range" => {
+                "mob,5000,8800,1200,200,Zombie,120,14|20|Zombie||Weakness||".to_owned()
+            }
             "name_tags" if key == "animals" || key.starts_with("animal_") => {
                 "animal,5000,8800,1200,200,Cow,36,8|10|Cow||Speed||".to_owned()
             }
             "name_tags" if key == "mobs" || key.starts_with("mob_") => {
                 "mob,5000,8800,1200,200,Zombie,36,14|20|Zombie||Weakness||".to_owned()
+            }
+            "item_esp" if key == "group" => concat!(
+                "item,4650,6500,800,1800,Apple,24,260|2\n",
+                "item,5350,6500,800,1800,Apple,26,260|3"
+            )
+            .to_owned(),
+            "item_esp" if matches!(key, "range" | "auto_scale") => {
+                "item,5000,6500,1250,3000,Apple,120,260|3".to_owned()
+            }
+            "pointers" if matches!(key, "range" | "fade") => {
+                "player,5000,2700,700,300,Alex,240".to_owned()
+            }
+            "block_esp" if key == "range" => "block,5000,6500,1650,4200,Stone,35".to_owned(),
+            "chest_esp" if key == "range" => {
+                "chest,5000,6500,2000,3700,Chest,120,chest|1".to_owned()
             }
             "chest_esp" => {
                 let (label, open) = match kind {
@@ -371,6 +408,15 @@ impl Screen {
                     _ => return Self::preview(id),
                 };
                 format!("chest,5000,6500,2000,3700,{label},38,{kind}|{open}")
+            }
+            "indicators" if key == "mode" => concat!(
+                "projectile,1800,7000,0,0,Visible,33,arrow|0\n",
+                "projectile,5000,6200,0,0,Incoming,33,arrow|1\n",
+                "projectile,8200,7000,0,0,Impact,33,arrow|2"
+            )
+            .to_owned(),
+            "indicators" if key == "range" => {
+                "projectile,5000,8300,0,0,Arrow,120,arrow|2".to_owned()
             }
             "indicators" => {
                 let kind = if key == "uncommon_color" {
@@ -394,6 +440,7 @@ impl Screen {
         Self {
             mask: modules::extension(id),
             frame,
+            preview: true,
             ..Self::default()
         }
     }
@@ -408,7 +455,12 @@ impl Screen {
     }
 
     pub unsafe fn draw(&self, hdc: HDC, w: i32, h: i32, tema: &Tema, cfg: &Config) {
-        if w < 32 || h < 24 || self.frame.is_empty() || self.mask == 0 {
+        if w < 32
+            || h < 24
+            || self.frame.is_empty()
+            || self.mask == 0
+            || self.received.is_some_and(|ts| ts.elapsed() > MAX_AGE)
+        {
             return;
         }
         let saved = SaveDC(hdc);
@@ -424,18 +476,25 @@ impl Screen {
         let mut labels = Vec::new();
         let mut layout = LabelLayout::new(w, h);
         let mut previous = None;
+        let mut endpoints = Vec::new();
         let mut rows: Vec<_> = self.frame.lines().take(MAX_ROWS).map(parse).collect();
         if let Some(caption) = self.ping_caption(&rows) {
-            let x = match settings.get("ping_fix", "position") {
+            let id = "ping_fix";
+            let x = match settings.get(id, "position") {
                 1 => w / 2,
                 2 => 10,
                 _ => w - 10,
             };
-            labels.push(Label::new(
-                Caja::nueva(x, h - 6, x, h - 6),
-                caption,
-                tema.acento_claro,
-            ));
+            let mut label = Label::new(Caja::nueva(x, h - 6, x, h - 6), caption, color(id));
+            label.font = size(id, "size", 11, 20);
+            label.opacity = if settings.on(id, "background") {
+                100
+            } else {
+                0
+            };
+            label.ping = true;
+            label.secondary = label.text.strip_suffix(" ms").map(str::len);
+            labels.push(label);
         }
         if self.mask & modules::extension("item_esp") != 0 && settings.on("item_esp", "group") {
             group_items(&mut rows, w, h, settings.get("item_esp", "range"));
@@ -477,7 +536,9 @@ impl Screen {
                         } else {
                             fit_marker(expand(bounds, 3), w, h)
                         };
-                        layout.markers.push(frame);
+                        if settings.on(id, "box") || settings.get(id, "fill") > 0 {
+                            layout.markers.push(frame);
+                        }
                         density(hdc, frame, tint, settings.get(id, "fill"));
                         if settings.on(id, "box") {
                             actor_frame(
@@ -553,6 +614,7 @@ impl Screen {
                     if !active(id) {
                         continue;
                     }
+                    let style = settings.get(id, "style");
                     let mut tint = color(id);
                     let mut label = row.text(false);
                     let mut highlight = false;
@@ -566,6 +628,10 @@ impl Screen {
                                     label.push_str(&format!("  ×{count}"));
                                 }
                             }
+                        }
+                        "block" if style == 1 => {
+                            // Label-only mode must not retain the previous
+                            // block fill and tracer over the crosshair.
                         }
                         "block" => {
                             if settings.on(id, "tracer") {
@@ -599,7 +665,6 @@ impl Screen {
                             }
                         }
                     }
-                    let style = settings.get(id, "style");
                     if style != 1 {
                         layout.markers.push(bounds);
                         frame_box(hdc, bounds, tint, size(id, "width", 1, 4), false);
@@ -614,6 +679,7 @@ impl Screen {
                         }
                     }
                     if style != 2 && !label.is_empty() {
+                        let primary = label.len();
                         if settings.on(id, "distance") {
                             label = if row.distance.is_none() {
                                 row.text(true)
@@ -622,6 +688,9 @@ impl Screen {
                             };
                         }
                         let mut tag = Label::new(bounds, label, tint);
+                        if tag.text.len() > primary {
+                            tag.secondary = Some(primary);
+                        }
                         if id == "item_esp" {
                             tag.font = scaled_size(cfg, id, row.distance);
                         }
@@ -645,13 +714,14 @@ impl Screen {
                         } else {
                             "target_color"
                         };
-                        dot(
-                            hdc,
+                        // A later segment starts at the same pixel as the
+                        // launch point. Paint both endpoint colors last.
+                        endpoints.push((
                             x,
                             y,
                             radius + 2,
                             visible_color(settings.color_for(id, key, tema.acento)),
-                        );
+                        ));
                     } else if !line || previous.is_none() {
                         dot(hdc, x, y, radius, tint);
                     }
@@ -704,7 +774,11 @@ impl Screen {
                         base.to_owned()
                     };
                     if !label.is_empty() {
-                        labels.push(Label::new(indicator, label, tint));
+                        let mut tag = Label::new(indicator, label, tint);
+                        if !base.is_empty() && tag.text.len() > base.len() {
+                            tag.secondary = Some(base.len());
+                        }
+                        labels.push(tag);
                     }
                 }
                 "notice" if self.mask & modules::extension("friends") != 0 => {
@@ -716,6 +790,23 @@ impl Screen {
                 }
                 _ => (),
             }
+        }
+        for (x, y, radius, tint) in endpoints {
+            dot(hdc, x, y, radius, tint);
+        }
+        if self.preview
+            && labels.is_empty()
+            && layout.markers.is_empty()
+            && self.mask != modules::extension("trajectories")
+        {
+            escribir(
+                hdc,
+                "Sample hidden by settings",
+                Caja::nueva(4, 0, w - 4, h),
+                label_font(12),
+                SILVER,
+                DT_CENTER | DT_END_ELLIPSIS,
+            );
         }
         if !labels.is_empty() {
             if self.pid != 0 {
@@ -959,13 +1050,17 @@ impl<'a> Row<'a> {
             return None;
         }
         let mut caption = self.name(actor, s.on(id, "display")).to_owned();
+        let mut hp = None;
         if s.on(id, health) && actor.maximum > 0 {
+            let start = caption.len();
             caption.push_str(&format!("  {}/{} HP", actor.hp, actor.maximum));
+            hp = Some((start, caption.len(), health_color(actor)));
         }
         if player && s.on(id, "strength") && actor.strength {
             caption.push_str("  STR");
         }
-        if s.on(id, distance) {
+        let secondary = (s.on(id, distance) && self.distance.is_some()).then_some(caption.len());
+        if secondary.is_some() {
             caption = distance_text(&caption, self.distance);
         }
         for (enabled, value) in [
@@ -978,6 +1073,8 @@ impl<'a> Row<'a> {
             }
         }
         let mut result = Label::new(bounds, caption, color);
+        result.health = hp;
+        result.secondary = secondary;
         result.font = scaled_size(cfg, id, self.distance);
         result.opacity = if s.on(id, "background") {
             s.get(id, "opacity").min(100)
@@ -1131,9 +1228,37 @@ fn fit_marker(rect: Caja, w: i32, h: i32) -> Caja {
 }
 
 unsafe fn solid(hdc: HDC, rect: Caja, color: u32) {
-    let brush = CreateSolidBrush(color);
-    FillRect(hdc, &rect.rect(), brush);
-    DeleteObject(brush);
+    let old = SetDCBrushColor(hdc, visible_color(color));
+    FillRect(hdc, &rect.rect(), GetStockObject(DC_BRUSH));
+    SetDCBrushColor(hdc, old);
+}
+
+// The color-keyed window has no per-pixel alpha. Confine the shading
+// to the existing label footprint and keep its surrounding pixels clear.
+unsafe fn label_surface(hdc: HDC, bounds: Caja, accent: u32) {
+    let Caja { l, t, r, b } = bounds;
+    let upper = mezclar_ref(rgb(36, 43, 57), accent, 14);
+    let lower = rgb(15, 18, 27);
+    let brush = SelectObject(hdc, GetStockObject(DC_BRUSH));
+    let pen = SelectObject(hdc, GetStockObject(DC_PEN));
+    let old_pen = SetDCPenColor(hdc, rgb(7, 10, 17));
+    let old_brush = SetDCBrushColor(hdc, rgb(24, 30, 42));
+    RoundRect(hdc, l, t, r, b, 10, 10);
+    SetDCBrushColor(hdc, old_brush);
+    SetDCPenColor(hdc, old_pen);
+    SelectObject(hdc, pen);
+    SelectObject(hdc, brush);
+    degradado(hdc, Caja::nueva(l + 2, t + 2, r - 2, b - 2), upper, lower);
+    solid(
+        hdc,
+        Caja::nueva(l + 4, t + 1, r - 4, t + 2),
+        mezclar_ref(upper, LIGHT, 46),
+    );
+    solid(
+        hdc,
+        Caja::nueva(l + 4, b - 2, r - 4, b - 1),
+        rgb(10, 13, 21),
+    );
 }
 
 // A color-keyed window cannot blend with the game behind it. An ordered
@@ -1188,6 +1313,15 @@ unsafe fn density(hdc: HDC, rect: Caja, color: u32, percent: u32) {
     DeleteObject(brush);
 }
 
+fn health_color(actor: Living<'_>) -> u32 {
+    let fraction = actor.hp.min(actor.maximum) as f64 / actor.maximum.max(1) as f64;
+    mezclar_ref(
+        rgb(249, 80, 85),
+        rgb(91, 237, 144),
+        (fraction * 255.0) as u8,
+    )
+}
+
 unsafe fn health_bar(hdc: HDC, bounds: Caja, actor: Living<'_>, w: i32) -> Caja {
     let fraction = actor.hp.min(actor.maximum) as f64 / actor.maximum as f64;
     let height = (fraction * f64::from(bounds.alto())).round() as i32;
@@ -1202,15 +1336,18 @@ unsafe fn health_bar(hdc: HDC, bounds: Caja, actor: Living<'_>, w: i32) -> Caja 
     let strip = Caja::nueva(x - 1, bounds.t - 1, x + 4, bounds.b + 1);
     solid(hdc, strip, INK);
     if height > 0 {
-        let tint = mezclar_ref(
-            rgb(249, 80, 85),
-            rgb(91, 237, 144),
-            (fraction * 255.0) as u8,
+        let tint = health_color(actor);
+        let top = bounds.b - height;
+        solid(hdc, Caja::nueva(x, top, x + 3, bounds.b), tint);
+        solid(
+            hdc,
+            Caja::nueva(x, top, x + 1, bounds.b),
+            mezclar_ref(tint, LIGHT, 62),
         );
         solid(
             hdc,
-            Caja::nueva(x, bounds.b - height, x + 3, bounds.b),
-            tint,
+            Caja::nueva(x + 2, top, x + 3, bounds.b),
+            mezclar_ref(tint, INK, 72),
         );
     }
     strip
@@ -1288,6 +1425,14 @@ unsafe fn actor_frame(hdc: HDC, frame: Caja, tint: u32, width: i32, style: u32) 
 
 unsafe fn dot(hdc: HDC, x: i32, y: i32, radius: i32, color: u32) {
     pintar_circulo(hdc, x, y, radius + 1, color, INK);
+    if radius >= 4 {
+        let y = y - radius / 2;
+        solid(
+            hdc,
+            Caja::nueva(x - radius / 2, y, x + 1, y + 1),
+            mezclar_ref(color, LIGHT, 132),
+        );
+    }
 }
 
 unsafe fn shape(hdc: HDC, points: &[POINT], color: u32) {
@@ -1318,6 +1463,18 @@ unsafe fn frame_box(hdc: HDC, rect: Caja, color: u32, width: i32, corners: bool)
     if !corners {
         contorno(hdc, Caja::nueva(l - 1, t - 1, r + 1, b + 1), INK, width + 2);
         contorno(hdc, rect, color, width);
+        if width >= 2 {
+            solid(
+                hdc,
+                Caja::nueva(l, t, r, t + 1),
+                mezclar_ref(color, LIGHT, 78),
+            );
+            solid(
+                hdc,
+                Caja::nueva(l, b - 1, r, b),
+                mezclar_ref(color, INK, 62),
+            );
+        }
         return;
     }
     let dx = (rect.ancho() / 4).max(2);
@@ -1345,6 +1502,106 @@ struct Label {
     font: i32,
     opacity: u32,
     below: bool,
+    // Byte offsets recorded when composing the caption. Never infer
+    // health or distance by parsing the displayed name.
+    health: Option<(usize, usize, u32)>,
+    secondary: Option<usize>,
+    ping: bool,
+}
+
+fn caption_color(tint: u32) -> u32 {
+    // Preserve the user's exact swatch on frames. Lift only dark text
+    // that would disappear against the graphite backing and outline.
+    let brightness = ((tint & 255) * 54 + ((tint >> 8) & 255) * 183 + (tint >> 16) * 19) >> 8;
+    let lift = 142u32.saturating_sub(brightness);
+    visible_color(mezclar_ref(tint, LIGHT, lift as u8))
+}
+
+struct CaptionLine<'a> {
+    text: &'a str,
+    glyphs: Vec<u16>,
+    font: HFONT,
+    extent: SIZE,
+}
+
+impl<'a> CaptionLine<'a> {
+    unsafe fn measure(hdc: HDC, text: &'a str, font: HFONT) -> Self {
+        let glyphs: Vec<_> = text.encode_utf16().collect();
+        let mut extent = SIZE::default();
+        let old = SelectObject(hdc, font);
+        GetTextExtentPoint32W(hdc, glyphs.as_ptr(), glyphs.len() as i32, &mut extent);
+        SelectObject(hdc, old);
+        Self {
+            text,
+            glyphs,
+            font,
+            extent,
+        }
+    }
+
+    unsafe fn paint(&self, hdc: HDC, rect: Caja, runs: [(usize, u32); 4], outline: bool) {
+        let fits = self.extent.cx <= rect.ancho() && self.extent.cy <= rect.alto();
+        let x = rect.l + (rect.ancho() - self.extent.cx) / 2;
+        let y = rect.t + (rect.alto() - self.extent.cy) / 2;
+        let old = SelectObject(hdc, self.font);
+        let whole = |dx, dy, color| {
+            if fits {
+                SetTextColor(hdc, color);
+                TextOutW(
+                    hdc,
+                    x + dx,
+                    y + dy,
+                    self.glyphs.as_ptr(),
+                    self.glyphs.len() as i32,
+                );
+            } else {
+                escribir(
+                    hdc,
+                    self.text,
+                    Caja::nueva(rect.l + dx, rect.t + dy, rect.r + dx, rect.b + dy),
+                    self.font,
+                    color,
+                    DT_CENTER | DT_END_ELLIPSIS,
+                );
+            }
+        };
+        if outline {
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                whole(dx, dy, INK);
+            }
+        }
+        if !fits || runs[3].0 == 0 {
+            whole(0, 0, runs[0].1);
+        } else {
+            // Draw each span from the original line's measured origin.
+            // This preserves spaces, kerning and centering across colors.
+            let mut start = 0;
+            let mut left = x;
+            for (i, &(_, color)) in runs.iter().enumerate() {
+                let end = runs.get(i + 1).map_or(self.glyphs.len(), |&(bytes, _)| {
+                    self.text[..bytes].encode_utf16().count()
+                });
+                if end <= start {
+                    continue;
+                }
+                SetTextColor(hdc, color);
+                TextOutW(
+                    hdc,
+                    left,
+                    y,
+                    self.glyphs[start..end].as_ptr(),
+                    (end - start) as i32,
+                );
+                if end < self.glyphs.len() {
+                    let mut prefix = SIZE::default();
+                    GetTextExtentPoint32W(hdc, self.glyphs.as_ptr(), end as i32, &mut prefix);
+                    left = x + prefix.cx;
+                }
+                start = end;
+            }
+        }
+        SelectObject(hdc, old);
+    }
 }
 
 impl Label {
@@ -1356,79 +1613,91 @@ impl Label {
             font: 13,
             opacity: 100,
             below: false,
+            health: None,
+            secondary: None,
+            ping: false,
         }
+    }
+
+    fn runs(&self) -> [(usize, u32); 4] {
+        let color = caption_color(self.color);
+        let (start, end, health) = self.health.unwrap_or((0, 0, color));
+        let secondary = self.secondary.map_or((end, color), |from| (from, SILVER));
+        [(0, color), (start, health), (end, color), secondary]
     }
 
     unsafe fn paint(&self, hdc: HDC, layout: &mut LabelLayout) {
         if self.text.is_empty() {
             return;
         }
-        let font = label_font(self.font);
-        let old = SelectObject(hdc, font);
-        // Main caption, equipment and effects. If a detail is dropped, its
-        // measured width must also stop reserving space in the layout.
-        let mut widths = [0; 3];
-        let mut lines = 0;
-        let mut line_height = self.font;
-        for (line, width) in self.text.lines().zip(&mut widths) {
-            let text = a_utf16(line);
-            let mut extent = SIZE::default();
-            GetTextExtentPoint32W(hdc, text.as_ptr(), (text.len() - 1) as i32, &mut extent);
-            *width = extent.cx;
-            lines += 1;
-            line_height = line_height.max(extent.cy);
-        }
-        SelectObject(hdc, old);
+        let mut source = self.text.lines();
+        let lines: [Option<CaptionLine>; 3] = std::array::from_fn(|i| {
+            let size = if i == 0 {
+                self.font
+            } else {
+                (self.font - 1).max(11)
+            };
+            source
+                .next()
+                .map(|text| CaptionLine::measure(hdc, text, label_font(size)))
+        });
+        let mut count = lines.iter().flatten().count();
+        let icon = if self.ping { self.font + 5 } else { 0 };
         // A narrow preview or dense scene may only fit the main caption.
         // Drop whole optional lines before ever writing over another label.
-        let bounds = loop {
-            let height = line_height * lines + 6;
-            if height <= layout.h - 4 || lines == 1 {
-                let width = widths[..lines as usize].iter().copied().max().unwrap_or(0);
-                if let Some(rect) = layout.place(self.bounds, width + 16, height, self.below) {
-                    break rect;
+        let (bounds, content_height) = loop {
+            let kept = lines[..count].iter().flatten();
+            let height: i32 = kept.clone().map(|l| l.extent.cy).sum();
+            let width = kept.map(|l| l.extent.cx).max().unwrap_or(0);
+            if height + 8 <= layout.h - 4 || count == 1 {
+                if let Some(rect) =
+                    layout.place(self.bounds, width + 16 + icon, height + 8, self.below)
+                {
+                    break (rect, height);
                 }
             }
-            lines -= 1;
-            if lines == 0 {
+            count -= 1;
+            if count == 0 {
                 return;
             }
         };
         layout.occupied.push(expand(bounds, 1));
-        let background = rgb(24, 25, 33);
         if self.opacity == 100 {
-            pintar_relleno(hdc, bounds, 5, background, INK, 1);
+            label_surface(hdc, bounds, self.color);
         } else {
-            density(hdc, bounds, background, self.opacity);
+            density(hdc, bounds, rgb(21, 26, 38), self.opacity);
         }
-        let format = DT_CENTER | DT_END_ELLIPSIS;
-        let inset = ((bounds.alto() - line_height * lines) / 2).max(0);
-        for (i, line) in self.text.lines().take(lines as usize).enumerate() {
-            let top = bounds.t + inset + i as i32 * line_height;
-            let caption = Caja::nueva(
-                bounds.l + 5,
-                top,
-                bounds.r - 5,
-                (top + line_height).min(bounds.b),
+        let mut inset = 0;
+        if self.ping && bounds.ancho() >= icon + 42 {
+            let x = bounds.l + 8 + self.font / 2;
+            let y = (bounds.t + bounds.b) / 2;
+            let k = self.font / 2;
+            stroke(
+                hdc,
+                &[
+                    pt(x - k, y),
+                    pt(x - k / 2, y),
+                    pt(x - 1, y - k + 2),
+                    pt(x + 1, y + k - 2),
+                    pt(x + k / 2, y),
+                    pt(x + k, y),
+                ],
+                caption_color(self.color),
+                1,
             );
-            if self.opacity < 100 {
-                for (x, y) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                    escribir(
-                        hdc,
-                        line,
-                        Caja::nueva(caption.l + x, caption.t + y, caption.r + x, caption.b + y),
-                        font,
-                        INK,
-                        format,
-                    );
-                }
-            }
-            let tint = if i == 0 {
-                self.color
+            inset = icon;
+        }
+        let mut top = bounds.t + ((bounds.alto() - content_height) / 2).max(0);
+        for (i, line) in lines[..count].iter().flatten().enumerate() {
+            let next = (top + line.extent.cy).min(bounds.b);
+            let rect = Caja::nueva(bounds.l + 5 + inset, top, bounds.r - 5, next);
+            let tones = if i == 0 {
+                self.runs()
             } else {
-                mezclar_ref(self.color, 0xffffff, 125)
+                [(0, SILVER); 4]
             };
-            escribir(hdc, line, caption, font, visible_color(tint), format);
+            line.paint(hdc, rect, tones, self.opacity < 100);
+            top = next;
         }
     }
 }
@@ -1682,6 +1951,13 @@ mod tests {
             label.text,
             "[Team] Alex  16/20 HP  STR  3.8 m\nSword · Helmet\nSpeed"
         );
+        let [(start, _), (hp, tone), (strength, _), (distance, muted)] = label.runs();
+        assert_eq!(&label.text[start..hp], "[Team] Alex");
+        assert_eq!(&label.text[hp..strength], "  16/20 HP");
+        assert_eq!(&label.text[strength..distance], "  STR");
+        assert_eq!(label.text[distance..].lines().next(), Some("  3.8 m"));
+        assert_eq!(tone, health_color(actor));
+        assert_eq!(muted, SILVER);
         let hidden = Row { label: "", ..row };
         assert!(hidden.name_tag(actor, &cfg, INK, Caja::default()).is_none());
         assert_eq!(hidden.name(actor, true), "");
@@ -2132,6 +2408,214 @@ mod tests {
             DeleteObject(image);
             DeleteDC(dc);
         }
+    }
+
+    #[test]
+    fn trajectory_line_keeps_the_selected_start_and_impact_colors() {
+        let mut cfg = Config::default();
+        let id = "trajectories";
+        set(&mut cfg, id, "style", 1);
+        set(&mut cfg, id, "size", 4);
+        for (key, rgb) in [
+            ("color", 0x12abcd),
+            ("aim_color", 0x345678),
+            ("target_color", 0xfedcba),
+        ] {
+            set(&mut cfg, id, key, crate::visuales::RGB_EXACTO | rgb);
+        }
+        let scene = Screen::sample("point,2500,5000,0,0,aim\npoint,7500,5000,0,0,target\n");
+        let pixels = render_sample(&scene, &cfg);
+        for (x, expected) in [(60, 0x345678), (120, 0x12abcd), (180, 0xfedcba)] {
+            assert_eq!(pixels[80 * 240 + x] & 0xffffff, expected);
+        }
+    }
+
+    fn render_sample(screen: &Screen, cfg: &Config) -> Vec<u32> {
+        use windows_sys::Win32::Graphics::Gdi::GdiFlush;
+        let mut result = Vec::new();
+        with_surface(240, 160, |dc, data, count| unsafe {
+            std::slice::from_raw_parts_mut(data, count).fill(0xff00ff);
+            screen.draw(dc, 240, 160, &tema(cfg.acento), cfg);
+            GdiFlush();
+            result = std::slice::from_raw_parts(data, count).to_vec();
+        });
+        result
+    }
+
+    #[test]
+    fn each_scene_color_survives_reload_and_changes_preview_and_live_pixels() {
+        use crate::visuales::{Control, ESQUEMAS, RGB_EXACTO};
+        for &(id, options) in ESQUEMAS {
+            if modules::extension(id) & VISUALS == 0 {
+                continue;
+            }
+            for &op in options
+                .iter()
+                .filter(|op| matches!(op.tipo, Control::Color))
+            {
+                let mut cfg = Config::default();
+                if id == "chest_esp" {
+                    if let Some(kind) = op.clave.strip_suffix("_color") {
+                        set(&mut cfg, id, kind, 1);
+                    }
+                } else if op.clave == "fill_color" {
+                    set(&mut cfg, id, "fill", 70);
+                }
+                let preview = Screen::preview_for(id, op.clave);
+                let before = render_sample(&preview, &cfg);
+                cfg.visuales.set(id, op, RGB_EXACTO | 0x73f8bc);
+                let custom = render_sample(&preview, &cfg);
+                assert!(before != custom, "no color change in {id}.{}", op.clave);
+                let restored = Config::parsear(&cfg.a_json());
+                assert_eq!(
+                    restored.visuales.color_for(id, op.clave, 0),
+                    rgb(115, 248, 188)
+                );
+                let mut live = Screen::sample(&preview.frame);
+                live.mask = preview.mask;
+                assert!(
+                    custom == render_sample(&live, &restored),
+                    "live mismatch for {id}.{}",
+                    op.clave
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn block_style_and_color_changes_leave_no_stale_fill_or_tracer() {
+        let id = "block_esp";
+        let mut cfg = Config::default();
+        let mut scene = Screen::sample("block,5000,5000,2000,2000,Stone,25");
+        scene.mask = modules::extension(id);
+        set(
+            &mut cfg,
+            id,
+            "color",
+            crate::visuales::RGB_EXACTO | 0x32e567,
+        );
+        set(
+            &mut cfg,
+            id,
+            "fill_color",
+            crate::visuales::RGB_EXACTO | 0x99ccee,
+        );
+        set(&mut cfg, id, "fill", 100);
+        set(&mut cfg, id, "tracer", 1);
+        let colored = render_sample(&scene, &cfg);
+        assert_eq!(colored[80 * 240 + 96] & 0xffffff, 0x32e567);
+        assert_eq!(colored[80 * 240 + 120] & 0xffffff, 0x99ccee);
+        assert_ne!(colored[120 * 240 + 120], 0xff00ff);
+        set(&mut cfg, id, "style", 1);
+        let label_only = render_sample(&scene, &cfg);
+        assert!(label_only[..64 * 240].iter().any(|&p| p != 0xff00ff));
+        assert!(label_only[64 * 240..].iter().all(|&p| p == 0xff00ff));
+        scene.received = Some(Instant::now() - Duration::from_secs(1));
+        assert!(render_sample(&scene, &cfg).iter().all(|&p| p == 0xff00ff));
+    }
+
+    #[test]
+    fn previews_exercise_grouping_range_flags_and_all_three_indicator_modes() {
+        let mut cfg = Config::default();
+        for (id, key, value) in [
+            ("item_esp", "group", 1),
+            ("player_esp", "enemy", 1),
+            ("player_esp", "hide_bots", 1),
+            ("name_tags", "hide_bots", 1),
+            ("pointers", "range", 4),
+            ("player_esp", "range", 4),
+            ("block_esp", "range", 1),
+            ("chest_esp", "range", 4),
+            ("item_esp", "range", 4),
+            ("indicators", "range", 4),
+        ] {
+            let preview = Screen::preview_for(id, key);
+            let before = render_sample(&preview, &cfg);
+            let mut changed = cfg.clone();
+            set(&mut changed, id, key, value);
+            let after = render_sample(&preview, &changed);
+            assert!(before != after, "preview did not reflect {id}.{key}");
+            if key != "group" {
+                // A hint in the preview is never an extra live marker.
+                let mut live = Screen::sample(&preview.frame);
+                live.mask = preview.mask;
+                assert!(render_sample(&live, &changed)
+                    .iter()
+                    .all(|&p| p == 0xff00ff));
+            }
+        }
+        let preview = Screen::preview_for("indicators", "mode");
+        set(&mut cfg, "indicators", "label", 0);
+        let [all, approaching, hit] = [0, 1, 2].map(|mode| {
+            set(&mut cfg, "indicators", "mode", mode);
+            render_sample(&preview, &cfg)
+                .iter()
+                .filter(|&&p| p != 0xff00ff)
+                .count()
+        });
+        assert!(all > approaching && approaching > hit && hit > 0);
+    }
+
+    #[test]
+    fn label_highlights_and_shading_stay_inside_the_surface() {
+        use windows_sys::Win32::Graphics::Gdi::GdiFlush;
+        with_surface(120, 52, |dc, data, count| unsafe {
+            let key = 0xff00ff;
+            std::slice::from_raw_parts_mut(data, count).fill(key);
+            let bounds = Caja::nueva(10, 8, 110, 44);
+            label_surface(dc, bounds, rgb(136, 188, 255));
+            GdiFlush();
+            let pixels = std::slice::from_raw_parts(data, count);
+            let blue = |y: usize| pixels[y * 120 + 60] & 255;
+            assert!(blue(9) > blue(12) && blue(12) > blue(37) && blue(37) > blue(42));
+            assert!(pixels.iter().enumerate().all(|(i, px)| {
+                bounds.contiene((i % 120) as i32, (i / 120) as i32) || *px == key
+            }));
+            assert_ne!(caption_color(INK), INK);
+            assert_eq!(caption_color(LIGHT), LIGHT);
+        });
+    }
+
+    #[test]
+    fn ping_options_apply_to_preview_and_live_captions() {
+        use windows_sys::Win32::Graphics::Gdi::GdiFlush;
+        let (w, h) = (240, 90);
+        let mut cfg = Config::default();
+        let palette = tema(cfg.acento);
+        let id = "ping_fix";
+        set(&mut cfg, id, "position", 1);
+        let preview = Screen::preview_for(id, "color");
+        let mut live = Screen::sample("status,0,0,0,0,ok\nping,0,0,0,0,42\n");
+        live.mask = modules::extension(id);
+        let key = 0xff00ff;
+        with_surface(w, h, |dc, data, count| unsafe {
+            let draw = |screen: &Screen, cfg: &Config| {
+                std::slice::from_raw_parts_mut(data, count).fill(key);
+                screen.draw(dc, w, h, &palette, cfg);
+                GdiFlush();
+                std::slice::from_raw_parts(data, count).to_vec()
+            };
+            let area = |pixels: &[u32]| pixels.iter().filter(|&&p| p != key).count();
+            set(&mut cfg, id, "size", 11);
+            let compact = draw(&preview, &cfg);
+            set(&mut cfg, id, "size", 20);
+            let large = draw(&preview, &cfg);
+            assert!(area(&large) > area(&compact));
+            set(
+                &mut cfg,
+                id,
+                "color",
+                crate::visuales::RGB_EXACTO | 0x56eab2,
+            );
+            let tinted = draw(&preview, &cfg);
+            assert_eq!(tinted, draw(&live, &cfg));
+            assert!(tinted.iter().any(|p| p & 0xffffff == 0x56eab2));
+            assert!(tinted != large);
+            set(&mut cfg, id, "background", 0);
+            let plain = draw(&preview, &cfg);
+            assert_eq!(plain, draw(&live, &cfg));
+            assert!(area(&plain) > 40 && area(&plain) < area(&tinted));
+        });
     }
 
     #[test]

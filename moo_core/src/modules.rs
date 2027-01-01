@@ -19,6 +19,29 @@ pub(crate) fn hud_basico() -> bool {
     PUENTE_LISTO.with(|p| p.get().is_some_and(|f| f.hud == HudProtocol::Basic))
 }
 
+pub(crate) fn preferencias_anteriores(id: &str) -> bool {
+    !crate::visuales::opciones(id).is_empty()
+        && !matches!(
+            id,
+            "gui"
+                | "mod_overlay"
+                | "notifications"
+                | "debug"
+                | "anti_debuff"
+                | "fullbright"
+                | "timer"
+                | "no_hit_delay"
+                | "no_use_delay"
+                | "fast_mine"
+                | "fast_place"
+        )
+        && extension(id) & crate::visible::VISUALS == 0
+        && PUENTE_LISTO.with(|p| {
+            p.get()
+                .is_some_and(|f| f.hud != HudProtocol::WithPreferences)
+        })
+}
+
 /// Sólo el hilo del HUD conoce el PID de la ventana que está mostrando.
 pub(crate) fn actualizar_puente(listo: Option<Features>) -> bool {
     PUENTE_LISTO.with(|estado| {

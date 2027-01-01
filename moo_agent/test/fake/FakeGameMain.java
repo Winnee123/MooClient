@@ -59,7 +59,7 @@ public final class FakeGameMain {
         while (System.nanoTime() < until) {
             if (Files.isRegularFile(status)) {
                 String state = new String(Files.readAllBytes(status), StandardCharsets.UTF_8);
-                if (state.contains("protocol=6\nstate=ready") && counter(state, "movement") == 3 && (counter(state, "modules") & 65) == 65
+                if (state.contains("protocol=7\nstate=ready") && counter(state, "movement") == 3 && (counter(state, "modules") & 65) == 65
                         && counter(state, "world_ticks") > 0) {
                     ready = true;
                     break;
@@ -143,6 +143,7 @@ public final class FakeGameMain {
         while (System.nanoTime() < until && game.h.jumps < 2) Thread.sleep(25);
         if (game.h.jumps != 2) throw new AssertionError("A second damage pulse was missed");
         checkMovementAndInstantTurn(game, target, session.resolveSibling("config.json"));
+        checkRejectedTask(game,status);
         checkDelayedTasks(game, status);
         sessionActive.set(false);
         // Let an in-flight atomic session write finish before the expiry test.
@@ -263,6 +264,23 @@ public final class FakeGameMain {
         if (!resumed.contains("state=ready\n")) throw new AssertionError("HUD was not told to resume input");
     }
 
+    private static void checkRejectedTask(ave game, Path status) throws Exception {
+        game.rejectTasks = true;
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while (!new String(Files.readAllBytes(status),StandardCharsets.UTF_8)
+                .contains("state=error_mapping_or_schedule\n")) {
+            if (System.nanoTime()>deadline) throw new AssertionError("Queue failure was not reported");
+            Thread.sleep(10);
+        }
+        game.observeRelease = true;
+        game.rejectTasks = false;
+        deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while (game.observeRelease && System.nanoTime()<deadline) Thread.sleep(10);
+        if (game.observeRelease || !game.released) throw new AssertionError("First task did not release controls");
+        awaitStatus(status,"ready",0);
+        System.out.println("Rejected queue task recovered after a game-thread release");
+    }
+
     private static void checkDelayedTasks(ave game, Path status) throws Exception {
         // Keep the synthetic HUD lease alive, but make every queued command stale.
         bdb world = game.f;
@@ -378,12 +396,18 @@ final class ave {
     public boolean r;
     public auh s;
     int taskDelayMs;
+    volatile boolean rejectTasks, observeRelease, released;
 
     public static ave A() { return INSTANCE; }
     public Future<?> a(Runnable task) {
+        if (rejectTasks) throw new java.util.concurrent.RejectedExecutionException("synthetic queue interruption");
         return gameThread.submit(() -> {
             if (taskDelayMs > 0) Thread.sleep(taskDelayMs);
             task.run();
+            if (observeRelease) {
+                released=!h.sprinting && t.aJ==0.6f;
+                observeRelease=false;
+            }
             return null;
         });
     }

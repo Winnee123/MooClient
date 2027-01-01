@@ -16,8 +16,9 @@ use windows_sys::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_FAILED, WPARAM},
         Graphics::Gdi::{
             ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
-            GetDC, ReleaseDC, SelectObject, SetBkMode, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, TRANSPARENT,
+            GetDC, ReleaseDC, SelectObject, SetBkMode, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+            BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+            TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -44,6 +45,57 @@ use windows_sys::{
 
 const CLASE: *const u16 = w!("MooClient.DesktopHUD");
 const CLAVE: u32 = grafico::rgb(255, 0, 255);
+// App::pintar and BufferPanel::limpiar clear the same RGB(10, 9, 14).
+// A 32-bit BI_RGB DIB stores those channels in B,G,R order.
+const FONDO: [u8; 4] = [14, 9, 10, 0];
+const MEZCLA_MENU: BLENDFUNCTION = BLENDFUNCTION {
+    BlendOp: AC_SRC_OVER as u8,
+    BlendFlags: 0,
+    SourceConstantAlpha: 255,
+    AlphaFormat: AC_SRC_ALPHA as u8,
+};
+
+const fn fondo_premultiplicado(alfa: u8) -> u32 {
+    const fn canal(c: u8, alfa: u8) -> u8 {
+        ((c as u16 * alfa as u16 + 127) / 255) as u8
+    }
+    u32::from_le_bytes([
+        canal(FONDO[0], alfa),
+        canal(FONDO[1], alfa),
+        canal(FONDO[2], alfa),
+        alfa,
+    ])
+}
+
+// GDI leaves the high byte unspecified and ImGui already blends its colors
+// into the DIB. Only the exact clear color dims the scene underneath. Process
+// each pixel once without allocating or assuming alignment of the byte slice.
+fn componer_menu(pixels: &mut [u8], editor: bool) {
+    const MENU: u32 = fondo_premultiplicado(110);
+    const EDITOR: u32 = fondo_premultiplicado(50);
+    let fondo = if editor { EDITOR } else { MENU };
+    let (bgra, resto) = pixels.as_chunks_mut::<4>();
+    debug_assert!(resto.is_empty());
+    for pixel in bgra {
+        let rgb = u32::from_le_bytes(*pixel) & 0x00ff_ffff;
+        *pixel = if rgb == u32::from_le_bytes(FONDO) {
+            fondo
+        } else {
+            rgb | 0xff00_0000
+        }
+        .to_le_bytes();
+    }
+}
+
+fn bytes_dib(ancho: i32, alto: i32) -> Option<usize> {
+    // Keep the DIB size representable by both Win32's DWORD and a Rust slice.
+    let bytes = u32::try_from(ancho)
+        .ok()?
+        .checked_mul(u32::try_from(alto).ok()?)?
+        .checked_mul(4)?;
+    (bytes != 0 && bytes as usize <= isize::MAX as usize).then_some(bytes as usize)
+}
+
 const CAPA: u32 = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
 const HUD: u32 = CAPA | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
 type Geometria = (i32, i32, i32, i32);
@@ -64,16 +116,20 @@ struct Buffer {
     bitmap: HBITMAP,
     previo: HGDIOBJ,
     bits: *mut u8,
+    longitud: usize,
     medidas: (i32, i32),
 }
 
 impl Buffer {
     unsafe fn crear(dc: HDC, ancho: i32, alto: i32) -> Result<Self, String> {
+        let longitud =
+            bytes_dib(ancho, alto).ok_or_else(|| "Dimensiones del HUD no válidas".to_owned())?;
         let mut mem = Self {
             dc: CreateCompatibleDC(dc),
             bitmap: null_mut(),
             previo: null_mut(),
             bits: null_mut(),
+            longitud,
             medidas: (ancho, alto),
         };
         if mem.dc.is_null() {
@@ -109,21 +165,20 @@ impl Buffer {
     }
 
     unsafe fn pixels(&mut self) -> &mut [u8] {
-        let (w, h) = self.medidas;
-        unsafe { std::slice::from_raw_parts_mut(self.bits, w as usize * h as usize * 4) }
+        // The top-down DIB is 32 bpp, so each row is DWORD-aligned with no padding.
+        unsafe { std::slice::from_raw_parts_mut(self.bits, self.longitud) }
     }
 
     // Publish pixels and transparency in a single operation. Switching from
     // the menu must not leave its opacity or an empty redirected DC on screen.
-    unsafe fn presentar(&self, hwnd: HWND, menu: bool, editor: bool) -> Result<(), String> {
+    unsafe fn presentar(&mut self, hwnd: HWND, menu: bool, editor: bool) -> Result<(), String> {
         let (cx, cy) = self.medidas;
         let origen = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION {
-            BlendOp: 0,
-            BlendFlags: 0,
-            SourceConstantAlpha: if editor { 170 } else { 212 },
-            AlphaFormat: 0,
-        };
+        if menu {
+            // Each presentation follows a full repaint and GdiFlush above.
+            // Leave the normal HUD and its magenta color key untouched.
+            componer_menu(self.pixels(), editor);
+        }
         let ok = UpdateLayeredWindow(
             hwnd,
             null_mut(),
@@ -132,7 +187,7 @@ impl Buffer {
             self.dc,
             &origen,
             CLAVE,
-            if menu { &blend } else { null() },
+            if menu { &MEZCLA_MENU } else { null() },
             if menu { ULW_ALPHA } else { ULW_COLORKEY },
         );
         if ok == 0 {
@@ -468,7 +523,55 @@ impl Ventana {
 
 #[cfg(test)]
 #[test]
+fn el_fondo_del_menu_se_premultiplica_sin_atenuar_texto_ni_controles() {
+    assert_eq!(MEZCLA_MENU.SourceConstantAlpha, 255);
+    assert_eq!(MEZCLA_MENU.AlphaFormat, AC_SRC_ALPHA as u8);
+    for (editor, fondo) in [(false, [6, 4, 4, 110]), (true, [3, 2, 2, 50])] {
+        // Include arbitrary source alpha values, very similar grays and an
+        // unaligned slice. The menu must not interpret magenta as a color key.
+        let mut data = [0x5a; 30];
+        let src = [
+            FONDO,
+            [14, 9, 10, 255],
+            [14, 9, 10, 81],
+            [13, 9, 10, 0],
+            [14, 8, 10, 128],
+            [14, 9, 11, 255],
+            [255, 0, 255, 0],
+        ];
+        data[1..29].copy_from_slice(src.as_flattened());
+        componer_menu(&mut data[1..29], editor);
+        let (result, _) = data[1..29].as_chunks::<4>();
+        assert_eq!(&result[..3], &[fondo; 3]);
+        for (input, output) in src[3..].iter().zip(&result[3..]) {
+            assert_eq!(&input[..3], &output[..3]);
+            assert_eq!(output[3], 255);
+        }
+        assert_eq!((data[0], data[29]), (0x5a, 0x5a));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn el_buffer_rechaza_dimensiones_invalidas_y_desbordamientos() {
+    for (w, h) in [
+        (0, 2),
+        (1, 0),
+        (-1, 4),
+        (1, i32::MIN),
+        (65_536, 65_536),
+        (i32::MAX, 2),
+    ] {
+        assert_eq!(bytes_dib(w, h), None);
+    }
+    assert_eq!(bytes_dib(1279, 719), Some(1279 * 719 * 4));
+    assert_eq!(bytes_dib(3840, 2160), Some(3840 * 2160 * 4));
+}
+
+#[cfg(test)]
+#[test]
 fn capas_del_hud_y_menu_se_presentan_en_la_misma_ventana() {
+    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, FillRect};
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
     // Exercise the native presentation path on a never-shown window. No input
     // focus or game process is required, even for the menu transitions.
@@ -496,8 +599,37 @@ fn capas_del_hud_y_menu_se_presentan_en_la_misma_ventana() {
                 SetWindowLongW(hwnd, GWL_EXSTYLE, if menu { CAPA } else { HUD } as i32),
                 0
             );
-            buffer.pixels().fill(if menu { 40 } else { 255 });
+            let brush = CreateSolidBrush(if menu { grafico::rgb(10, 9, 14) } else { CLAVE });
+            assert_ne!(
+                FillRect(
+                    buffer.dc,
+                    &grafico::Caja::nueva(0, 0, 1280, 720).rect(),
+                    brush
+                ),
+                0
+            );
+            DeleteObject(brush);
+            GdiFlush();
+            let direccion = buffer.bits;
+            buffer.pixels()[..4].copy_from_slice(&[194, 176, 233, 0]);
             buffer.presentar(hwnd, menu, editor).unwrap();
+            assert_eq!(buffer.bits, direccion);
+            let pixels = buffer.pixels();
+            assert_eq!(&pixels[..3], &[194, 176, 233]);
+            assert_eq!(pixels[3], if menu { 255 } else { 0 });
+            let last = &pixels[pixels.len() - 4..];
+            if menu {
+                assert_eq!(
+                    last,
+                    if editor {
+                        &[3, 2, 2, 50]
+                    } else {
+                        &[6, 4, 4, 110]
+                    }
+                );
+            } else {
+                assert_eq!(&last[..3], &[255, 0, 255]);
+            }
             let mut r = RECT::default();
             assert_ne!(GetWindowRect(hwnd, &mut r), 0);
             assert_eq!((r.right - r.left, r.bottom - r.top), (1280, 720));

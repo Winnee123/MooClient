@@ -59,7 +59,13 @@ activados. Lee los porcentajes `jump_reset_chance_pct`,
 `jump_reset_accuracy_min_pct` y `jump_reset_accuracy_max_pct` con valor
 predeterminado de 100.
 
-El protocolo 6 exige una señal reciente en
+El protocolo 7 añade las preferencias de `ModuleOptions` a la configuración.
+El agente las comprueba al recargar el archivo y el hilo del juego las aplica
+en el próximo ciclo. Los ajustes conservan sus límites y valores iniciales
+cuando se lee un perfil anterior. Las preferencias locales de menú y avisos
+se guardan en el HUD.
+
+Los protocolos 6 y 7 exigen una señal reciente en
 `%LOCALAPPDATA%\MooClient\session.status`. El HUD publica `active`, `pid`,
 `game_pid`, `aim`, `jump` y `updated_ms` cada 250 ms mientras haya módulos
 activos y el juego tenga el foco. Cuando se activa un módulo de movimiento
@@ -79,7 +85,7 @@ Sprint y el bit 1 para No Jump Delay. Para confirmar un giro comprueba que
 aumente `aim_applied`. Los estados `error_mapping_or_schedule` y `error_tick` desactivan
 el puente.
 
-En `bridge.status`, el protocolo 6 requiere el campo `modules` incluso
+En `bridge.status`, los protocolos 6 y 7 requieren el campo `modules` incluso
 cuando no se detecta ninguna función adicional. La máscara de la sesión
 se cruza con las funciones disponibles en ese momento. En una pantalla
 abierta solo se aceptan permisos de inventario y cada acción vuelve a
@@ -87,7 +93,7 @@ comprobar la clase de pantalla. El agente publica los marcadores por JNI
 en un búfer de Windows asociado al PID, sin escribir listas de entidades en
 el disco. La [guía de módulos](../MODULES.md) recoge los límites por función.
 
-La máscara del protocolo 6 se intercambia como entero decimal de 32 bits
+La máscara de los protocolos 6 y 7 se intercambia como entero decimal de 32 bits
 sin signo. El bit 31 de Timer solo se anuncia en una partida privada sin
 LAN y el adaptador vuelve a comprobar el mundo antes de modificar el reloj.
 La lectura adicional de cámara entre ciclos de juego solo actualiza el
@@ -103,7 +109,7 @@ se reintenta al siguiente ciclo. `visual_fullbright_brightness` y
 `visual_trajectories_ghost` habilita la simulación de arco sin tensar.
 El HUD selecciona la página según el protocolo que anuncia el proceso activo.
 El protocolo 5 usa `Local\MooClient.Hud.v4.{pid}` con 4 KiB para los
-marcadores básicos. El protocolo 6 usa `Local\MooClient.Hud.v5.{pid}`
+marcadores básicos. Los protocolos 6 y 7 usan `Local\MooClient.Hud.v5.{pid}`
 con 16 KiB. Al cambiar de protocolo o proceso, el lector descarta la
 página y los marcadores anteriores.
 Cada fila incluye el tipo, cuatro coordenadas normalizadas y una etiqueta.

@@ -1,6 +1,8 @@
 package moo.agent;
 
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 public final class QuickbarTest {
     public static void main(String[] args) {
@@ -66,7 +68,68 @@ public final class QuickbarTest {
         check(inv.currentItem == 1, "Switching player left the old selection behind");
         check(Arrays.equals(original, slots), "Inventory contents changed");
         changingBlockAndStack();
+        configuredSelection();
         System.out.println("Quickbar selection, manual priority and restore tests passed");
+    }
+
+    private static void configuredSelection() {
+        Game game = new Game();
+        Player player = new Player();
+        Quickbar bar = new Quickbar(Game.class, Player.class, Sword.class);
+        int both = Quickbar.AUTO_TOOL | Quickbar.AUTO_WEAPON;
+        Inventory inv = player.inventory;
+        Stack[] slots = inv.mainInventory;
+        slots[1] = new Stack(new Item(), 7, true);
+        slots[1].damage = 95;
+        slots[2] = new Stack(new Item(), 4, true);
+        slots[2].damage = 91;
+        slots[3] = new Stack(new Item(), 2, true);
+        slots[3].damage = 100;
+        slots[3].damageable = false;
+        slots[4] = new Stack(new Sword(6), 1, false);
+        slots[4].damage = 94;
+        slots[5] = new Stack(new Sword(2), 1, false);
+        slots[5].damage = 90;
+        Map<String, String> values = new HashMap<>();
+        values.put("visual_auto_tool_min_durability", "9");
+        values.put("visual_auto_tool_restore", "0");
+        bar.configure(ModuleOptions.parse(values));
+        bar.tick(game, player, both, true, true, false);
+        check(inv.currentItem == 2, "Tool durability threshold should be inclusive");
+        bar.tick(game, player, both, true, false, false);
+        bar.tick(game, player, both, false, false, false);
+        check(inv.currentItem == 2, "Restore off did not keep the chosen tool");
+        bar.tick(game, player, both, true, false, true);
+        check(inv.currentItem == 4, "Tool durability affected sword selection");
+        bar.tick(game, player, both, false, false, false);
+        check(inv.currentItem == 2, "Tool restore setting affected the sword");
+
+        values.put("visual_auto_weapon_min_durability", "10");
+        values.put("visual_auto_weapon_restore", "0");
+        values.put("visual_auto_tool_min_durability", "100");
+        bar.configure(ModuleOptions.parse(values));
+        bar.tick(game, player, both, true, false, true);
+        check(inv.currentItem == 5, "Sword durability threshold ignored");
+        bar.tick(game, player, both, false, false, false);
+        check(inv.currentItem == 5, "Restore off did not keep the chosen sword");
+        bar.tick(game, player, both, true, true, false);
+        check(inv.currentItem == 3, "Excluded a non-degrading tool");
+        bar.tick(game, player, 0, false, false, false);
+        check(inv.currentItem == 5, "Disabled feature kept its temporary selection");
+        inv.currentItem = 0;
+        bar.tick(game, player, both, true, false, true);
+        bar.release();
+        check(inv.currentItem == 0, "World release kept the temporary sword");
+        bar.tick(game, player, both, true, true, false);
+        inv.currentItem = 6;
+        bar.tick(game, player, both, true, false, true);
+        bar.release();
+        check(inv.currentItem == 6, "Durability or restore settings overrode a manual change");
+        bar.configure(ModuleOptions.defaults());
+        bar.tick(game, player, both, true, true, false);
+        check(inv.currentItem == 1, "Tool did not return to its default threshold");
+        bar.tick(game, player, both, false, false, false);
+        check(inv.currentItem == 6, "Default restore did not return");
     }
 
     private static void changingBlockAndStack() {
@@ -155,7 +218,7 @@ public final class QuickbarTest {
         final Item item;
         final float speed;
         final boolean harvest;
-        boolean unavailable;
+        boolean unavailable, damageable = true;
         public int stackSize = 1, damage;
         Stack(Item item, float speed, boolean harvest) {
             this.item = item;
@@ -166,7 +229,7 @@ public final class QuickbarTest {
             if (unavailable) throw new IllegalStateException("changing stack");
             return item;
         }
-        public boolean isItemStackDamageable() { return true; }
+        public boolean isItemStackDamageable() { return damageable; }
         public int getItemDamage() { return damage; }
         public int getMaxDamage() { return 100; }
         public float getStrVsBlock(Block block) { return speed; }

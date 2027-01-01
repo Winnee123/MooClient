@@ -179,7 +179,89 @@ public final class EdgeWalkTest {
         edge.tick(mc, player, s, 32);
         edge.tick(mc, player, s, 0);
         check(!key.pressed, "Disabled module kept sneak held");
+        configuredDirections();
+        manualApproachAndRebind();
         System.out.println("Safe Walk and Bridge Assist tests passed");
+    }
+
+    private static void manualApproachAndRebind() {
+        Game mc = new Game();
+        Player player = new Player();
+        Settings s = new Settings();
+        EdgeWalk edge = new EdgeWalk(Game.class, Player.class, Settings.class, ItemBlock.class);
+        Key key = s.keyBindSneak;
+        s.keyBindForward.pressed = true;
+        key.manual = key.pressed = true;
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        key.manual = key.pressed = false;
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        check(!key.pressed, "Reasserted sneak after releasing a pre-existing manual hold");
+        s.keyBindForward.pressed = false;
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        s.keyBindForward.pressed = true;
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        check(key.pressed, "New approach did not rearm Safe Walk");
+        s.keyBindLeft = null;
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        check(!key.pressed && edge.supported() == 48, "Missing direction retired both bindings");
+        s.keyBindLeft = new Key();
+        s.keyBindForward.pressed = false;
+        s.keyBindBack.pressed = true;
+        player.rotationYaw = 180;
+        player.held.item = new ItemBlock();
+        s.keyBindUseItem = null;
+        edge.tick(mc, player, s, EdgeWalk.BRIDGE_ASSIST);
+        check(!key.pressed && edge.supported() == 48, "Missing use key retired Bridge Assist");
+        s.keyBindUseItem = new Key();
+        s.keyBindUseItem.pressed = true;
+        edge.tick(mc, player, s, EdgeWalk.BRIDGE_ASSIST);
+        check(key.pressed, "Did not follow the newly assigned use key");
+        mc.theWorld = new World();
+        mc.theWorld.floor = -.5;
+        edge.tick(mc, player, s, EdgeWalk.BRIDGE_ASSIST);
+        check(!key.pressed, "Kept previous world's sneak hold");
+    }
+
+    private static void configuredDirections() {
+        EdgeWalk edge = new EdgeWalk(Game.class, Player.class, Settings.class, ItemBlock.class);
+        Game mc = new Game();
+        Player player = new Player();
+        player.posZ = -.1;
+        Settings s = new Settings();
+        Key key = s.keyBindSneak;
+        s.keyBindForward.pressed = true;
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        check(key.pressed, "Expected ledge hold before settings change");
+        edge.configure(ModuleOptions.parse(Collections.singletonMap("visual_safe_walk_forward", "0")));
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        check(!key.pressed, "Disabling forward protection kept the key held");
+        s.keyBindForward.pressed = false;
+        s.keyBindLeft.pressed = true;
+        player.rotationYaw = 90;
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        check(key.pressed, "Forward option disabled lateral movement");
+        edge.configure(ModuleOptions.parse(Collections.singletonMap("visual_safe_walk_strafe", "0")));
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        check(!key.pressed, "Sideways protection ignored its filter");
+        player.rotationYaw = 180;
+        s.keyBindBack.pressed = true;
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        check(key.pressed, "A backward diagonal should use the backward option");
+        edge.configure(ModuleOptions.parse(Collections.singletonMap("visual_safe_walk_backward", "0")));
+        edge.tick(mc, player, s, EdgeWalk.SAFE_WALK);
+        check(!key.pressed, "Backward protection ignored its filter");
+        s.keyBindUseItem.pressed = true;
+        player.held.item = new ItemBlock();
+        edge.tick(mc, player, s, EdgeWalk.BRIDGE_ASSIST | EdgeWalk.SAFE_WALK);
+        check(key.pressed, "Safe Walk unexpectedly blocked Bridge Assist");
+        edge.configure(ModuleOptions.parse(Collections.singletonMap("visual_bridge_assist_diagonal", "0")));
+        edge.tick(mc, player, s, EdgeWalk.BRIDGE_ASSIST);
+        check(!key.pressed, "Bridge Assist ignored the diagonal restriction");
+        s.keyBindLeft.pressed = false;
+        edge.tick(mc, player, s, EdgeWalk.BRIDGE_ASSIST);
+        check(key.pressed, "Straight backward movement was also blocked");
+        edge.release();
+        check(!key.pressed, "Configured Bridge Assist did not release");
     }
 
     private static void check(boolean ok, String error) {

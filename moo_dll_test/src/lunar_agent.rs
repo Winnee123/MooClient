@@ -90,7 +90,8 @@ impl BridgeStatus {
             }
         }
         if matches!(protocol, Some(3..=BRIDGE_PROTOCOL)) != movement.is_some()
-            || (protocol != Some(6) && modules.is_some_and(|v| v > i32::MAX as u32))
+            || (!matches!(protocol, Some(6..=BRIDGE_PROTOCOL))
+                && modules.is_some_and(|v| v > i32::MAX as u32))
             || matches!(protocol, Some(4..=BRIDGE_PROTOCOL)) != modules.is_some()
         {
             return None;
@@ -215,7 +216,7 @@ mod tests {
 
     #[test]
     fn parses_ready_heartbeat_and_rejects_stale_or_incomplete() {
-        let text = format!("protocol=6\nmovement=3\nmodules=65\n{LEGACY}");
+        let text = format!("protocol={BRIDGE_PROTOCOL}\nmovement=3\nmodules=65\n{LEGACY}");
         assert!(BridgeStatus::parse(&text.replace("modules=65", "modules=4294967295")).is_some());
         assert!(BridgeStatus::parse(&text.replace("modules=65", "modules=4294967296")).is_none());
         let status = BridgeStatus::parse(&text).unwrap();
@@ -295,7 +296,7 @@ mod tests {
         );
         assert!(BridgeStatus::parse(&format!("protocol=5\nmovement=3\n{LEGACY}")).is_none());
         assert!(BridgeStatus::parse(&format!("protocol=6\nmovement=3\n{LEGACY}")).is_none());
-        let future = BridgeStatus::parse(&format!("protocol=7\n{LEGACY}")).unwrap();
+        let future = BridgeStatus::parse(&format!("protocol=8\n{LEGACY}")).unwrap();
         assert!(!future.ready_since(900, 1005, &[42]));
         assert!(!future.outdated(1005, &[42]));
     }

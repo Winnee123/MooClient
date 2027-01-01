@@ -46,7 +46,7 @@ final class LocalDelays {
     int supported() { return available; }
 
     void configure(AgentSettings.DelayLimits limits) {
-        this.limits = limits;
+        this.limits = limits == null ? AgentSettings.DelayLimits.DEFAULTS : limits;
     }
 
     void tick(Object game, Object player, int enabled, boolean attacking, boolean mining, boolean usingItem) {

@@ -11,9 +11,63 @@ public final class InventoryToolsTest {
         check(new InventoryTools(Object.class, Object.class).supported() == 0, "unknown layout");
         refill();
         compact();
+        preferences();
         guards();
         manualInput();
+        changingInventory();
         System.out.println("InventoryToolsTest passed");
+    }
+
+    private static void changingInventory() {
+        Game changing = new Game();
+        changing.put(9, 32);
+        changing.put(36, 2).onRead = () -> Input.focus = false;
+        changing.run(REFILL | MANAGER);
+        Input.focus = true;
+        check(changing.clicks == 0, "lost focus during refill scan");
+        Game compact = new Game();
+        compact.put(10, 15).onRead = () -> compact.h.bi.c = 1;
+        compact.run(MANAGER);
+        check(compact.clicks == 0, "selected spare during compaction");
+        Game stale = new Game();
+        stale.put(9, 40);
+        stale.put(36, 2).onRead = () -> stale.put(36, 64);
+        stale.run(REFILL);
+        check(stale.clicks == 0 && stale.size(36) == 64, "replaced hotbar stack must stay in place");
+        Game invalid = new Game();
+        invalid.put(9, 40);
+        invalid.put(36, 2);
+        invalid.h.bi.c = 9;
+        invalid.run(REFILL);
+        check(invalid.clicks == 0, "incomplete hotbar selection");
+    }
+
+    private static void preferences() {
+        Game stack = new Game();
+        stack.tools.configure(ModuleOptions.parse(java.util.Collections.singletonMap("visual_refill_threshold", "25")));
+        stack.put(36, 17);
+        stack.put(9, 49);
+        stack.run(REFILL);
+        check(stack.clicks == 0, "pile above 25% was swapped");
+        stack.put(36, 16);
+        stack.tick(REFILL, 500);
+        check(stack.size(36) == 49 && stack.size(9) == 16, "25% threshold includes exact boundary");
+        Game pack = new Game();
+        pack.tools.configure(ModuleOptions.parse(java.util.Collections.singletonMap("visual_inv_manager_rows", "1")));
+        pack.put(17, 1);
+        pack.put(18, 2);
+        pack.put(27, 3);
+        pack.run(MANAGER);
+        pack.tick(MANAGER, 500);
+        check(pack.clicks == 2 && pack.size(9) == 1 && pack.size(18) == 2 && pack.size(27) == 3,
+                "one row must not pull stacks from the next row");
+        pack.tools.configure(ModuleOptions.parse(java.util.Collections.singletonMap("visual_inv_manager_rows", "2")));
+        pack.tick(MANAGER, 750);
+        check(pack.clicks == 4 && pack.size(10) == 2 && pack.size(27) == 3, "changed row limit");
+        pack.tools.configure(ModuleOptions.defaults());
+        pack.server.shared = true;
+        pack.tick(MANAGER, 1000);
+        check(pack.clicks == 4 && pack.size(27) == 3, "row setting cannot authorize a shared game");
     }
 
     private static void refill() {
@@ -217,8 +271,12 @@ public final class InventoryToolsTest {
     static final class Stack {
         public int b;
         int item = 1, damage, tags;
+        Runnable onRead;
         Stack(int count) { b = count; }
-        public int c() { return 64; }
+        public int c() {
+            if (onRead != null) onRead.run();
+            return 64;
+        }
         public static boolean c(Stack a, Stack b) { return a.item == b.item && a.damage == b.damage; }
         public static boolean a(Stack a, Stack b) { return a.tags == b.tags; }
     }

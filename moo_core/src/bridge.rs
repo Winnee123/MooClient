@@ -11,7 +11,7 @@ const MAX_AGE_MS: u64 = 10_000;
 
 // Shared by the launcher and HUD. A version is usable only when its
 // corresponding frame layout is understood.
-pub const BRIDGE_PROTOCOL: u32 = 6;
+pub const BRIDGE_PROTOCOL: u32 = 7;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HudProtocol {
@@ -19,13 +19,16 @@ pub enum HudProtocol {
     Unsupported,
     Basic,
     Detailed,
+    /// Same frame data as v6, plus live module preferences.
+    WithPreferences,
 }
 
 impl HudProtocol {
     pub fn for_version(protocol: u32) -> Self {
         match protocol {
             5 => Self::Basic,
-            BRIDGE_PROTOCOL => Self::Detailed,
+            6 => Self::Detailed,
+            BRIDGE_PROTOCOL => Self::WithPreferences,
             _ => Self::Unsupported,
         }
     }
@@ -103,12 +106,12 @@ fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> 
     let Some(updated_ms) = updated_ms else {
         return None;
     };
-    if protocol != Some("6") && modules.is_some_and(|v| v > i32::MAX as u32) {
+    if !matches!(protocol, Some("6" | "7")) && modules.is_some_and(|v| v > i32::MAX as u32) {
         return None;
     }
     let features = match (protocol, movement) {
         (Some("2"), None) if modules.is_none() => Features::default(),
-        (Some(version @ ("3" | "4" | "5" | "6")), Some(flags @ 0..=3))
+        (Some(version @ ("3" | "4" | "5" | "6" | "7")), Some(flags @ 0..=3))
             if (version != "3") == modules.is_some() =>
         {
             Features {
@@ -413,6 +416,14 @@ mod tests {
         }
         let v5 = v4.replace("protocol=4", "protocol=5");
         let v6 = v5.replace("protocol=5", "protocol=6");
+        let v7 = v6.replace("protocol=6", "protocol=7");
+        assert_eq!(
+            capabilities(&v7, 1234, 10001).unwrap().hud,
+            HudProtocol::WithPreferences
+        );
+        assert!(capabilities(&v7.replace("67108865", "4294967295"), 1234, 10001).is_some());
+        assert!(capabilities(&v7.replace("protocol=7", "protocol=8"), 1234, 10001).is_none());
+        assert!(capabilities(&v7.replace("modules=67108865\n", ""), 1234, 10001).is_none());
         assert_eq!(
             capabilities(&v6.replace("67108865", "2147483648"), 1234, 10001)
                 .unwrap()

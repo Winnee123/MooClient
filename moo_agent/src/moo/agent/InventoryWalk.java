@@ -1,6 +1,7 @@
 package moo.agent;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
@@ -11,6 +12,7 @@ final class InventoryWalk {
     static final int NULL_MOVE = 524288;
 
     private Bindings keys;
+    private ModuleOptions preferences = ModuleOptions.defaults();
     private final Object[] direction = new Object[4];
     private final boolean[] physical = new boolean[4];
     private final boolean[] previous = new boolean[4];
@@ -33,6 +35,10 @@ final class InventoryWalk {
 
     int supported() {
         return keys == null ? 0 : NULL_MOVE | (keys.inventory == null ? 0 : INV_WALK);
+    }
+
+    void configure(ModuleOptions opts) {
+        preferences = opts == null ? ModuleOptions.defaults() : opts;
     }
 
     void tick(Object minecraft, Object player, Object settings, Object screen, int enabled) {
@@ -70,31 +76,39 @@ final class InventoryWalk {
                 direction[i] = key;
                 physical[i] = keys.physical(key);
             }
+            String module = mode == INV_WALK ? "inv_walk" : "null_move";
+            boolean forwardBack = preferences.on(module, "forward_back");
+            boolean strafe = preferences.on(module, "strafe");
             if (mode == INV_WALK) {
                 for (int i = 0; i < direction.length; i++) {
-                    if (physical[i] && !keys.pressed.getBoolean(direction[i])) {
+                    boolean active = physical[i] && (i < 2 ? forwardBack : strafe);
+                    if (active && !keys.pressed.getBoolean(direction[i])) {
                         keys.pressed.setBoolean(direction[i], true);
                         changed[i] = true;
-                    } else if (!physical[i] && changed[i]) {
+                    } else if (!active && changed[i]) {
                         keys.pressed.setBoolean(direction[i], false);
                         changed[i] = false;
                     }
                 }
             } else {
-                reconcilePair(0);
-                reconcilePair(2);
+                reconcilePair(0, forwardBack);
+                reconcilePair(2, strafe);
             }
             System.arraycopy(physical, 0, previous, 0, physical.length);
+        } catch (InvocationTargetException transientInput) {
+            // A temporary display or input failure cannot establish focus.
+            // Release our keys now and recheck the same bindings next tick.
+            release();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError invalid) {
             release();
             keys = null;
         }
     }
 
-    private void reconcilePair(int first) throws IllegalAccessException {
+    private void reconcilePair(int first, boolean enabled) throws IllegalAccessException {
         int second = first + 1;
         int pair = first / 2;
-        if (!physical[first] || !physical[second]) {
+        if (!enabled || !physical[first] || !physical[second]) {
             preferred[pair] = -1;
         } else if (previous[first] != previous[second]) {
             // Both pressed between samples is ambiguous. Let vanilla resolve it.

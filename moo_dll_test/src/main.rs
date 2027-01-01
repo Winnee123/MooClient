@@ -409,10 +409,11 @@ fn estado_puente(
         BridgeState::WaitingWorld => EntrarMundo,
         BridgeState::ErrorMappingOrSchedule | BridgeState::ErrorTick => ErrorPuente,
         _ if bundled && s.ready_since(selected_ms, now, pids) => {
-            if moo_core::HudProtocol::for_version(s.protocol) == moo_core::HudProtocol::Basic {
-                PuenteBasico
-            } else {
-                Cargado(MooClient)
+            match moo_core::HudProtocol::for_version(s.protocol) {
+                moo_core::HudProtocol::Basic => PuenteBasico,
+                moo_core::HudProtocol::Detailed => PuenteAnterior,
+                moo_core::HudProtocol::WithPreferences => Cargado(MooClient),
+                moo_core::HudProtocol::Unsupported => ActualizarPuente,
             }
         }
         _ => Cargando(MooClient),
@@ -448,6 +449,7 @@ impl eframe::App for Moo {
             if matches!(
                 next,
                 login::EstadoCliente::PuenteBasico
+                    | login::EstadoCliente::PuenteAnterior
                     | login::EstadoCliente::ActualizarPuente
                     | login::EstadoCliente::SinPuente
                     | login::EstadoCliente::ErrorPuente
@@ -459,6 +461,7 @@ impl eframe::App for Moo {
             }
             if self.estado_cliente != next {
                 let hint = match next {
+                    login::EstadoCliente::PuenteAnterior => Some("HUD activo. Para aplicar los nuevos ajustes, cierra Lunar y su launcher y pulsa Reintentar."),
                     login::EstadoCliente::ActualizarPuente => Some("Puente incompatible. Cierra el juego y Lunar desde la bandeja y pulsa Reintentar."),
                     login::EstadoCliente::SinPuente => Some("El juego no envía datos. Cierra Lunar y su launcher y pulsa Reintentar."),
                     login::EstadoCliente::ErrorPuente => Some("El puente informó de un error. Cierra Lunar y su launcher y pulsa Reintentar."),
@@ -591,7 +594,9 @@ mod tests {
         assert_eq!(comprobar(5, "paused"), PuenteBasico);
         assert_eq!(comprobar(5, "stopped"), SinPuente);
         assert_eq!(comprobar(6, "waiting_world"), EntrarMundo);
-        assert_eq!(comprobar(6, "ready"), Cargado(MooClient));
+        assert_eq!(comprobar(6, "ready"), PuenteAnterior);
+        assert_eq!(comprobar(6, "paused"), PuenteAnterior);
+        assert_eq!(comprobar(7, "ready"), Cargado(MooClient));
         assert_eq!(comprobar(6, "error_tick"), ErrorPuente);
         assert_eq!(comprobar(6, "error_mapping_or_schedule"), ErrorPuente);
         assert_eq!(comprobar(4, "ready"), ActualizarPuente);
@@ -608,7 +613,7 @@ mod tests {
             Cargando(MooClient)
         );
         assert_eq!(
-            estado_puente(estado(6, "ready"), &[9660], 200, 12600, true, true),
+            estado_puente(estado(7, "ready"), &[9660], 200, 12600, true, true),
             Cargado(MooClient)
         );
     }

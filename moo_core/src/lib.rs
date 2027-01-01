@@ -442,6 +442,9 @@ impl App {
         }
     }
     fn avisar_cambio_modulo(&mut self, i: usize) {
+        if self.st.config.visuales.sin_aviso.contains(MODULOS[i].id) {
+            return;
+        }
         if self.st.config.activo("notifications") || MODULOS[i].id == "notifications" {
             let estado = if self.st.config.modulo_activo(i) {
                 "enabled"

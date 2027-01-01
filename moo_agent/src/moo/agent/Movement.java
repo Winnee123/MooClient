@@ -1,6 +1,7 @@
 package moo.agent;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 /** Optional 1.8.9 movement controls. All reads and writes happen on the game thread. */
@@ -8,6 +9,7 @@ final class Movement {
     private final Common common;
     private Sprint run;
     private Field jumpTicks;
+    private ModuleOptions preferences = ModuleOptions.defaults();
     // One attempt per uninterrupted forward movement. Minecraft can end
     // sprinting (e.g. on a hit) without this controller fighting it next tick.
     private Object attemptedPlayer, attemptedSettings;
@@ -37,6 +39,10 @@ final class Movement {
     boolean supportsSprint() { return run != null; }
     boolean supportsNoJumpDelay() { return jumpTicks != null; }
 
+    void configure(ModuleOptions opts) {
+        preferences = opts == null ? ModuleOptions.defaults() : opts;
+    }
+
     boolean jumping(Object settings) {
         if (settings == null || common == null) return false;
         try {
@@ -52,10 +58,13 @@ final class Movement {
             return;
         }
         try {
-            if (!common.onFoot(player)) {
+            if (!common.onFoot(player) || common.jumpKey.get(settings) == null) {
                 release();
                 return;
             }
+        } catch (InvocationTargetException transientState) {
+            release();
+            return;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError invalid) {
             release();
             run = null;
@@ -65,7 +74,7 @@ final class Movement {
         if (sprint && run != null) {
             try {
                 boolean manual = run.manual(settings);
-                if (!run.canContinue(player, settings)) {
+                if (!run.canContinue(player, settings, preferences.get("sprint", "min_food"))) {
                     release();
                 } else if (manual || (Boolean) run.isSprinting.invoke(player)) {
                     // A manual or pre-existing sprint belongs to the player.
@@ -82,6 +91,8 @@ final class Movement {
                     attemptedSettings = settings;
                     ownsSprint = true;
                 }
+            } catch (InvocationTargetException transientState) {
+                release();
             } catch (ReflectiveOperationException | RuntimeException | LinkageError invalid) {
                 release();
                 run = null;
@@ -90,10 +101,14 @@ final class Movement {
         if (noJumpDelay && jumpTicks != null) {
             try {
                 // Vanilla still decides whether to jump. Never generate another jump.
-                if (common.grounded.getBoolean(player) && jumpTicks.getInt(player) > 0
+                int delay = preferences.get("no_jump_delay", "delay");
+                int remaining = jumpTicks.getInt(player);
+                if (common.grounded.getBoolean(player) && remaining > delay && remaining <= 10
                         && common.jumping(settings)) {
-                    jumpTicks.setInt(player, 0);
+                    jumpTicks.setInt(player, delay);
                 }
+            } catch (InvocationTargetException transientInput) {
+                // No current key state. Keep the game's existing cooldown.
             } catch (ReflectiveOperationException | RuntimeException | LinkageError invalid) {
                 jumpTicks = null;
             }
@@ -106,6 +121,8 @@ final class Movement {
             if (ownsSprint && !run.manual(attemptedSettings) && (Boolean) run.isSprinting.invoke(attemptedPlayer)) {
                 run.setSprinting.invoke(attemptedPlayer, false);
             }
+        } catch (InvocationTargetException transientState) {
+            // Do not override a sprint if its owner can no longer be verified.
         } catch (ReflectiveOperationException | RuntimeException | LinkageError invalid) {
             run = null;
         } finally {
@@ -170,7 +187,8 @@ final class Movement {
         }
 
         boolean manual(Object settings) throws ReflectiveOperationException {
-            return (Boolean) common.keyDown.invoke(sprintKey.get(settings));
+            Object key = sprintKey.get(settings);
+            return key != null && (Boolean) common.keyDown.invoke(key);
         }
 
         boolean canStart(Object player, Object settings) throws ReflectiveOperationException {
@@ -178,15 +196,21 @@ final class Movement {
                     && !common.jumping(settings);
         }
 
-        boolean canContinue(Object player, Object settings) throws ReflectiveOperationException {
+        boolean canContinue(Object player, Object settings, int minFood) throws ReflectiveOperationException {
             Object movement = input.get(player);
+            Object sneak = sneakKey.get(settings);
+            if (sneak == null || sprintKey.get(settings) == null) return false;
             return movement != null && forward.getFloat(movement) >= 0.8f
                     && !collision.getBoolean(player) && !(Boolean) sneaking.invoke(player)
-                    && !(Boolean) common.keyDown.invoke(sneakKey.get(settings))
+                    && !(Boolean) common.keyDown.invoke(sneak)
                     && !(Boolean) using.invoke(player)
-                    && (allowFlying.getBoolean(common.capabilities.get(player))
-                        || (Integer) level.invoke(food.invoke(player)) > 6)
+                    && (allowFlying.getBoolean(common.capabilities.get(player)) || fed(player, minFood))
                     && !(Boolean) hasPotion.invoke(player, blindness.get(null));
+        }
+
+        private boolean fed(Object player, int minFood) throws ReflectiveOperationException {
+            Object hunger = food.invoke(player);
+            return hunger != null && (Integer) level.invoke(hunger) >= minFood;
         }
     }
 

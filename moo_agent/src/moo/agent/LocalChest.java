@@ -8,12 +8,13 @@ import java.util.List;
 /** Standard shift-clicks in a survival chest opened by the player in a private world. */
 final class LocalChest {
     static final int CHEST_STEALER = 1 << 17;
-    private static final long OPEN_MS = 700, PAUSE_MS = 250;
+    private static final long OPEN_MS = 700;
     private Binding game;
     private Object world, owner, position, tile, gui, container, storage;
     private int window, nextSlot;
-    private long closedAt, nextClick;
+    private long closedAt, pauseStarted;
     private boolean opened;
+    private ModuleOptions options = ModuleOptions.defaults();
 
     LocalChest(Class<?> minecraft, Class<?> player) {
         this(minecraft, player, new Class<?>[0]);
@@ -29,6 +30,10 @@ final class LocalChest {
     }
 
     int supported() { return game == null ? 0 : CHEST_STEALER; }
+
+    void configure(ModuleOptions opts) {
+        options = opts == null ? ModuleOptions.defaults() : opts;
+    }
 
     void release() {
         world = owner = position = tile = gui = container = storage = null;
@@ -96,7 +101,7 @@ final class LocalChest {
                 container = current;
                 storage = lower;
                 window = game.windowId.getInt(container);
-                nextClick = nowMs + PAUSE_MS;
+                pauseStarted = nowMs;
             }
             int users = game.viewers.getInt(tile);
             if (container != current || storage != lower || window != game.windowId.getInt(current)
@@ -109,10 +114,14 @@ final class LocalChest {
             opened = true;
             if (!game.input.idle()) {
                 if (nextSlot > 0) release();
-                else nextClick = nowMs + PAUSE_MS;
+                else pauseStarted = nowMs;
                 return;
             }
-            if (nowMs < nextClick) return;
+            if (nowMs < pauseStarted) {
+                release();
+                return;
+            }
+            if (nowMs - pauseStarted < options.get("chest_stealer", "delay_ms")) return;
             int size = (Integer) game.size.invoke(lower);
             List<?> slots = (List<?>) game.slots.get(current);
             if (!game.valid(slots, size, lower, inv) || (Integer) game.freeSlot.invoke(inv) < 0
@@ -125,12 +134,16 @@ final class LocalChest {
                 Object stack = game.stack.invoke(slot);
                 if (stack == null) continue;
                 int count = game.count.getInt(stack);
-                if (count <= 0 || count > (Integer) game.limit.invoke(stack)) {
+                if (count <= 0 || count > (Integer) game.limit.invoke(stack)
+                        || game.stack.invoke(slot) != stack || game.cursor.invoke(inv) != null
+                        || !game.privateSurvival(minecraft, player, screen) || game.world.get(minecraft) != level
+                        || game.open.get(player) != current || game.windowId.getInt(current) != window
+                        || !game.input.idle()) {
                     release();
                     return;
                 }
                 nextSlot = i + 1;
-                nextClick = nowMs + PAUSE_MS;
+                pauseStarted = nowMs;
                 game.shiftClick.invoke(screen, slot, i, 0, 1);
                 return;
             }
@@ -215,13 +228,15 @@ final class LocalChest {
         boolean privateSurvival(Object mc, Object player, Object screen) throws ReflectiveOperationException {
             if (currentScreen.get(mc) != screen || player != local.get(mc) || !(Boolean) single.invoke(mc)) return false;
             Object integrated = server.invoke(mc), control = controller.get(mc);
+            Object currentMode = control == null ? null : mode.invoke(control);
             return integrated != null && !(Boolean) shared.invoke(integrated)
-                    && control != null && "SURVIVAL".equals(((Enum<?>) mode.invoke(control)).name())
+                    && currentMode instanceof Enum && "SURVIVAL".equals(((Enum<?>) currentMode).name())
                     && (Boolean) alive.invoke(player) && !(Boolean) spectator.invoke(player);
         }
 
         Object target(Object result) throws ReflectiveOperationException {
-            return result != null && "BLOCK".equals(((Enum<?>) hitType.get(result)).name())
+            Object value = result == null ? null : hitType.get(result);
+            return value instanceof Enum && "BLOCK".equals(((Enum<?>) value).name())
                     ? blockPos.invoke(result) : null;
         }
 

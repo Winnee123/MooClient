@@ -89,6 +89,7 @@ pub enum EstadoCliente {
     ActualizarPuente,
     ReintentarPerfil,
     PuenteBasico,
+    PuenteAnterior,
     EntrarMundo,
     ErrorPuente,
     SinPuente,
@@ -565,6 +566,15 @@ pub fn show(
                                         (
                                             label,
                                             Color32::from_rgb(248, 198, 119),
+                                            FontId::proportional(12.),
+                                        )
+                                    }
+                                    EstadoCliente::PuenteAnterior
+                                        if modulo == crate::carga_dll::Modulo::MooClient =>
+                                    {
+                                        (
+                                            t("Activo · anterior v6", "Active · previous v6"),
+                                            Color32::from_rgb(245, 204, 145),
                                             FontId::proportional(12.),
                                         )
                                     }

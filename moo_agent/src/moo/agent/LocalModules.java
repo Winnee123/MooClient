@@ -59,6 +59,16 @@ final class LocalModules {
                 | LocalChest.CHEST_STEALER | LocalConsumables.AUTO_SOUP | LocalConsumables.AUTO_POT | TIMER);
     }
 
+    void configure(ModuleOptions opts) {
+        edge.configure(opts);
+        bar.configure(opts);
+        walk.configure(opts);
+        inventory.configure(opts);
+        chest.configure(opts);
+        consumables.configure(opts);
+        rules.configure(opts);
+    }
+
     void configureTiming(AgentSettings config) {
         delays.configure(config.delays);
         timerPercent = config.timerPercent;
