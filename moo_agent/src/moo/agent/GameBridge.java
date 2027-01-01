@@ -43,6 +43,10 @@ public final class GameBridge {
     private volatile Bindings bindings;
     private volatile long mappedAtNanos;
     private volatile boolean active = true;
+    private volatile boolean tracking;
+    private long nextIdlePollMs, nextSettingsMs;
+    private long nextWorldMs;
+    private AgentSettings snapshot = AgentSettings.disabled();
     private AgentSettings configuredAim;
     private String publishedState;
     private long lastPublishMs;
@@ -80,16 +84,23 @@ public final class GameBridge {
                 bridge.close();
             }
         }, "MooClient shutdown"));
-        bridge.scheduler.scheduleAtFixedRate(new Runnable() {
+        bridge.scheduler.scheduleWithFixedDelay(new Runnable() {
             @Override
             public void run() {
                 bridge.poll();
             }
-        }, 0, 50, TimeUnit.MILLISECONDS);
+        }, 0, 8, TimeUnit.MILLISECONDS);
+    }
+
+    private static long elapsedMs() {
+        return (System.nanoTime() - START_NANOS) / 1_000_000L;
     }
 
     private void poll() {
         if (!active) return;
+        long now = elapsedMs();
+        if (!tracking && now < nextIdlePollMs) return;
+        nextIdlePollMs = now + 45;
         try {
             Bindings current = bindings;
             if (current == null) {
@@ -109,6 +120,13 @@ public final class GameBridge {
             // first reflective singleton call from our scheduler thread.
             if (current == null || System.nanoTime() - mappedAtNanos < 1_000_000_000L
                     || !queued.compareAndSet(false, true)) return;
+            // Disk access stays on the scheduler. Never queue a backlog of
+            // rotations while a slow frame is blocking the game thread.
+            if (now >= nextSettingsMs) {
+                snapshot = settings.refresh(now, processId);
+                nextSettingsMs = now + 45;
+            }
+            final AgentSettings config = snapshot;
             final Bindings game = current;
             Object minecraft = game.singleton.invoke(null);
             if (minecraft == null) {
@@ -119,7 +137,8 @@ public final class GameBridge {
                 @Override
                 public void run() {
                     try {
-                        tick(game);
+                        // A task that sat through a freeze must recheck the HUD.
+                        if (elapsedMs() - now <= 100) tick(game, config);
                     } finally {
                         queued.set(false);
                     }
@@ -131,11 +150,11 @@ public final class GameBridge {
         }
     }
 
-    private synchronized void tick(Bindings game) {
+    private synchronized void tick(Bindings game, AgentSettings config) {
         if (!active) return;
         try {
-            long nowMs = (System.nanoTime() - START_NANOS) / 1_000_000L;
-            AgentSettings config = settings.refresh(nowMs, processId);
+            long nowMs = elapsedMs();
+            boolean worldStep = !tracking || nowMs >= nextWorldMs;
             if (!config.sameAimConfiguration(configuredAim)) {
                 int[] aim = config.aim;
                 int result = MooNative.configure(context, config.aimMode, aim[0], aim[1],
@@ -148,34 +167,39 @@ public final class GameBridge {
             Object player = minecraft == null ? null : game.player.get(minecraft);
             Object world = minecraft == null ? null : game.world.get(minecraft);
             if (player == null || world == null) {
+                tracking = false;
                 game.movement.release();
                 resetWithoutWorld(nowMs, config);
                 publish("waiting_world");
                 return;
             }
-            worldTicks++;
-
             boolean focused = game.focused.getBoolean(minecraft);
             boolean menuOpen = game.currentScreen.get(minecraft) != null;
             boolean alive = callBoolean(game.isAlive, player)
                     && !callBoolean(game.isSpectator, player);
             Object options = game.gameSettings.get(minecraft);
             boolean canMove = alive && focused && !menuOpen;
-            game.movement.tick(player, options, canMove && config.sprintEnabled,
-                    canMove && config.noJumpDelayEnabled);
             Object key = game.attackKey.get(options);
             boolean attacking = callBoolean(game.isKeyDown, key);
             boolean usingItem = callBoolean(game.isUsingItem, player);
             boolean mining = attacking && game.isMiningBlock(minecraft);
+            tracking = config.aimEnabled && canMove && attacking && !usingItem && !mining;
+            if (worldStep || !canMove) {
+                worldTicks++;
+                nextWorldMs = nowMs + 45;
+                game.movement.tick(player, options, canMove && config.sprintEnabled,
+                        canMove && config.noJumpDelayEnabled);
+            }
             int aimFlags = bits(config.aimEnabled && alive, focused, menuOpen,
                     attacking, usingItem, mining);
             double[] playerValues = new double[]{
                     game.x.getDouble(player), game.y.getDouble(player), game.z.getDouble(player),
                     ((Number) game.eyeHeight.invoke(player)).doubleValue(),
                     game.yaw.getFloat(player), game.pitch.getFloat(player)};
-            Targets targets = config.aimEnabled && focused && !menuOpen && attacking
-                    && !usingItem && !mining && alive
-                    ? game.targets(world, player) : Targets.EMPTY;
+            // Once Minecraft itself reports a player under the crosshair, do
+            // not drag the camera back to an imaginary point on their torso.
+            Targets targets = tracking && !game.pointingAtPlayer(minecraft)
+                    ? game.targets(world, player, playerValues, config.aim[1] / 10.0) : Targets.EMPTY;
             int aimResult = MooNative.aimTick(context, nowMs, aimFlags, playerValues,
                     targets.ids, targets.positions, targets.flags, output);
             if (aimResult < 0) throw new IllegalStateException("Native Aim Assist tick failed");
@@ -208,9 +232,13 @@ public final class GameBridge {
                 }
             }
 
+            if (!worldStep && canMove) return;
             Object capabilities = game.capabilities.get(player);
             boolean flying = capabilities != null && game.isFlying.getBoolean(capabilities);
-            int jumpFlags = bits(config.jumpEnabled, game.onGround.getBoolean(player), alive,
+            // A held jump key already belongs to vanilla. Sampling the
+            // damage with Jump Reset disabled also prevents a delayed retry.
+            boolean allowJump = config.jumpEnabled && !game.movement.jumping(options);
+            int jumpFlags = bits(allowJump, game.onGround.getBoolean(player), alive,
                     focused, menuOpen, callBoolean(game.inWater, player),
                     callBoolean(game.inLava, player), game.riding.get(player) != null, flying);
             int jumpResult = MooNative.jumpTick(context, nowMs, jumpFlags,
@@ -289,8 +317,6 @@ public final class GameBridge {
     private synchronized void publish(String state) {
         long now = System.currentTimeMillis();
         if (state.equals(publishedState) && now - lastPublishMs < 5000) return;
-        publishedState = state;
-        lastPublishMs = now;
         try {
             Files.createDirectories(statusPath.getParent());
             Path part = statusPath.resolveSibling("bridge.status.tmp");
@@ -309,8 +335,10 @@ public final class GameBridge {
             } catch (AtomicMoveNotSupportedException unsupported) {
                 Files.move(part, statusPath, StandardCopyOption.REPLACE_EXISTING);
             }
+            publishedState = state;
+            lastPublishMs = now;
         } catch (IOException ignored) {
-            // Status reporting must never interrupt the game.
+            // Keep the previous state so the next tick retries publication.
         }
     }
 
@@ -320,7 +348,7 @@ public final class GameBridge {
         final Method isKeyDown, lineOfSight, isInvisible, getTeam;
         final Method entityId, inWater, inLava, jump;
         final Field world, player, gameSettings, currentScreen, focused, objectMouseOver;
-        final Field hitType, attackKey, players, x, y, z, yaw, pitch, height;
+        final Field hitType, hitEntity, attackKey, players, x, y, z, yaw, pitch, height;
         final Field onGround, hurtTime, capabilities, isFlying, riding;
         final Class<?> entityClass, playerClass;
         final Movement movement;
@@ -352,6 +380,14 @@ public final class GameBridge {
             isFlying = field(capabilities.getType(), "b", "isFlying");
             riding = field(playerClass, "m", "ridingEntity");
             entityClass = x.getDeclaringClass();
+            Field entity = null;
+            try {
+                Field hit = field(objectMouseOver.getType(), "d", "entityHit");
+                if (entityClass.isAssignableFrom(hit.getType())) entity = hit;
+            } catch (NoSuchFieldException | SecurityException unavailable) {
+                // Position-based stabilization still works without this hint.
+            }
+            hitEntity = entity;
             entityId = method(playerClass, new Class<?>[0], "F", "getEntityId");
             eyeHeight = method(playerClass, new Class<?>[0], "aS", "getEyeHeight");
             turn = method(playerClass, new Class<?>[]{float.class, float.class}, "c", "setAngles");
@@ -400,15 +436,27 @@ public final class GameBridge {
             return kind instanceof Enum && "BLOCK".equals(((Enum<?>) kind).name());
         }
 
-        Targets targets(Object worldObject, Object local) throws ReflectiveOperationException {
+        boolean pointingAtPlayer(Object minecraft) throws IllegalAccessException {
+            if (hitEntity == null) return false;
+            Object hit = objectMouseOver.get(minecraft);
+            if (hit == null) return false;
+            Object kind = hitType.get(hit);
+            return kind instanceof Enum && "ENTITY".equals(((Enum<?>) kind).name())
+                    && getTeam.getDeclaringClass().isInstance(hitEntity.get(hit));
+        }
+
+        Targets targets(Object worldObject, Object local, double[] player, double range)
+                throws ReflectiveOperationException {
             Object source = players.get(worldObject);
             if (!(source instanceof List)) return Targets.EMPTY;
             List<?> all = (List<?>) source;
             List<Object> selected = new ArrayList<Object>(Math.min(all.size(), 64));
             Object localTeam = getTeam.invoke(local);
             for (Object candidate : all) {
-                if (candidate == null || candidate == local || !entityClass.isInstance(candidate)
-                        || !callBoolean(isAlive, candidate)
+                if (candidate == null || candidate == local || !entityClass.isInstance(candidate)) continue;
+                double dx = x.getDouble(candidate) - player[0];
+                double dz = z.getDouble(candidate) - player[2];
+                if (dx * dx + dz * dz > range * range || !callBoolean(isAlive, candidate)
                         || callBoolean(isSpectator, candidate)
                         || callBoolean(isInvisible, candidate, local)
                         || !callBoolean(lineOfSight, local, candidate)) continue;

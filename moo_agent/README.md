@@ -14,10 +14,19 @@ Normal y Human, y solicita un salto cuando Jump Reset lo indica. En Silent
 convierte los ángulos absolutos del motor a un giro visible por la ruta más
 corta y usa el mismo método de cámara. No modifica paquetes de red.
 
+Durante el seguimiento, el agente puede solicitar una actualización de cámara
+cada 8 ms. Solo se admite una tarea pendiente. Las tareas con más de 100 ms
+de retraso se descartan. El motor limita cada giro según el tiempo transcurrido
+y cede al movimiento manual. Si la mira ya está sobre un jugador, el puente
+deja de corregir. El movimiento y la lectura del daño conservan su propio
+intervalo. El agente lee la configuración fuera del hilo del juego.
+
 `Movement` resuelve Sprint y No Jump Delay de forma independiente. Si falta
 un miembro opcional, el HUD deshabilita solo la función afectada. Sprint
-cede el control a la tecla manual. No Jump Delay solo quita la espera en el
-suelo con la tecla de salto pulsada.
+cede el control a la tecla manual y no intenta reiniciar la carrera en el
+aire o durante el daño. No Jump Delay solo quita la espera en el suelo con
+la tecla de salto pulsada. En ese caso Jump Reset registra el golpe sin
+solicitar otro salto.
 
 ## Compilación y pruebas locales
 

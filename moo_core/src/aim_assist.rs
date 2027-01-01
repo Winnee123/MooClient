@@ -66,6 +66,8 @@ struct Candidato<'a> {
     delta_pitch: f64,
     error_angular: f64,
     distancia: f64,
+    margen_yaw: f64,
+    margen_pitch: f64,
 }
 
 fn envolver_angulo(angulo: f64) -> f64 {
@@ -91,7 +93,9 @@ fn candidato<'a>(j: JugadorVista, t: Objetivo<'a>, ajustes: AjustesAim) -> Optio
     let dy = t.y + t.altura * 0.7 - j.y - j.altura_ojos;
     let horizontal = dx.hypot(dz);
     let distancia = horizontal.hypot(dy);
-    if distancia <= 0.001 || distancia > ajustes.alcance_decimas as f64 / 10.0 {
+    // Cuando los cuerpos se superponen, un desplazamiento mínimo puede
+    // invertir el ángulo horizontal. No hay una dirección estable que seguir.
+    if horizontal < 0.30 || distancia > ajustes.alcance_decimas as f64 / 10.0 {
         return None;
     }
     let yaw = envolver_angulo(dz.atan2(dx).to_degrees() - 90.0);
@@ -111,6 +115,8 @@ fn candidato<'a>(j: JugadorVista, t: Objetivo<'a>, ajustes: AjustesAim) -> Optio
         delta_pitch,
         error_angular,
         distancia,
+        margen_yaw: 0.09_f64.atan2(horizontal).to_degrees().min(9.0),
+        margen_pitch: (t.altura * 0.10).atan2(horizontal).to_degrees().min(12.0),
     })
 }
 
@@ -129,7 +135,9 @@ fn elegir<'a>(
                 .then_with(|| a.distancia.total_cmp(&b.distancia))
                 .then_with(|| a.objetivo.cmp(b.objetivo))
         })?;
-    let Some(anterior) = anterior else { return Some(mejor) };
+    let Some(anterior) = anterior else {
+        return Some(mejor);
+    };
     let actual = objetivos
         .iter()
         .filter_map(|&t| candidato(j, t, ajustes))
@@ -137,8 +145,12 @@ fn elegir<'a>(
     match actual {
         // Evita alternar entre jugadores cercanos a la mira. Un nuevo objetivo
         // debe mejorar el error de forma apreciable para romper el seguimiento.
-        Some(actual) if mejor.objetivo != anterior
-            && mejor.error_angular + 0.5 >= actual.error_angular * 0.7 => Some(actual),
+        Some(actual)
+            if mejor.objetivo != anterior
+                && mejor.error_angular + 0.5 >= actual.error_angular * 0.7 =>
+        {
+            Some(actual)
+        }
         _ => Some(mejor),
     }
 }
@@ -152,7 +164,67 @@ fn semilla_objetivo(id: &str) -> u64 {
     h.max(1)
 }
 
-/// Guarda la reacción y la deriva suave del modo Human por objetivo.
+/// Una vez centrado el eje, las pequeñas variaciones de posición no deben
+/// volver a moverlo. Los márgenes equivalen a distancias sobre el cuerpo.
+#[derive(Debug, Default)]
+struct Eje {
+    siguiendo: bool,
+    anterior: f64,
+    esperado: Option<f64>,
+    manual_hasta: u64,
+}
+
+impl Eje {
+    fn corregir(&mut self, paso: PasoCamara, eje: MedidaEje) -> f64 {
+        let MedidaEje {
+            angulo,
+            error,
+            filtrado,
+            margen,
+            velocidad,
+        } = eje;
+        if let Some(esperado) = self.esperado {
+            let raton = envolver_angulo(angulo - esperado);
+            if raton.abs() > 0.15 && raton * error < 0.0 {
+                self.manual_hasta = paso.ahora_ms.saturating_add(85);
+            }
+        }
+        if error.abs() <= 0.14 || (error * self.anterior < 0.0 && error.abs() <= margen) {
+            self.siguiendo = false;
+        } else if error.abs() > margen {
+            self.siguiendo = true;
+        }
+        self.anterior = error;
+        // Nunca corregir contra el movimiento manual o hacia un punto que
+        // ya quedó al otro lado de la mira al cambiar de dirección.
+        let delta =
+            if !self.siguiendo || paso.ahora_ms < self.manual_hasta || filtrado * error <= 0.0 {
+                0.0
+            } else {
+                let recorrido = error.abs().min(filtrado.abs()) * paso.respuesta;
+                error.signum() * recorrido.min(velocidad * paso.fraccion_tick)
+            };
+        self.esperado = Some(angulo + delta);
+        delta
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PasoCamara {
+    ahora_ms: u64,
+    fraccion_tick: f64,
+    respuesta: f64,
+}
+
+struct MedidaEje {
+    angulo: f64,
+    error: f64,
+    filtrado: f64,
+    margen: f64,
+    velocidad: f64,
+}
+
+/// Guarda la reacción y el seguimiento por eje del objetivo actual.
 #[derive(Debug, Default)]
 pub struct AimAssist {
     modo: Option<ModoAim>,
@@ -163,6 +235,8 @@ pub struct AimAssist {
     deriva_yaw: f64,
     deriva_pitch: f64,
     direccion_filtrada: Option<(f64, f64)>,
+    horizontal: Eje,
+    vertical: Eje,
 }
 
 impl AimAssist {
@@ -222,7 +296,11 @@ impl AimAssist {
             self.reiniciar();
             return None;
         };
-        if self.objetivo.as_deref() != Some(c.objetivo) {
+        let nuevo = self.objetivo.as_deref() != Some(c.objetivo);
+        let dt = self
+            .ultimo_ms
+            .map_or(8, |t| frame.ahora_ms.saturating_sub(t).min(32));
+        if nuevo {
             self.objetivo = Some(c.objetivo.to_owned());
             self.adquirido_ms = frame.ahora_ms;
             self.ultimo_ms = Some(frame.ahora_ms);
@@ -230,6 +308,8 @@ impl AimAssist {
             self.deriva_yaw = 0.0;
             self.deriva_pitch = 0.0;
             self.direccion_filtrada = Some((c.yaw, c.pitch));
+            self.horizontal = Eje::default();
+            self.vertical = Eje::default();
         }
         match modo {
             ModoAim::Silent => {
@@ -240,55 +320,65 @@ impl AimAssist {
                     pitch: c.pitch,
                 })
             }
-            ModoAim::Normal => {
-                self.ultimo_ms = Some(frame.ahora_ms);
-                Some(SalidaAim::Camara {
-                    objetivo: c.objetivo,
-                    delta_yaw: c.delta_yaw.clamp(
-                        -(ajustes.yaw_decimas as f64 / 10.0),
-                        ajustes.yaw_decimas as f64 / 10.0,
-                    ),
-                    delta_pitch: c.delta_pitch.clamp(
-                        -(ajustes.pitch_decimas as f64 / 10.0),
-                        ajustes.pitch_decimas as f64 / 10.0,
-                    ),
-                })
-            }
-            ModoAim::Human => {
-                let anterior = self.ultimo_ms.unwrap_or(frame.ahora_ms);
-                let dt = frame.ahora_ms.saturating_sub(anterior).min(100) as f64;
-                let mezcla = 1.0 - (-dt / 140.0).exp();
+            ModoAim::Normal | ModoAim::Human => {
+                let humano = modo == ModoAim::Human;
+                let dt = if nuevo { dt.min(8) } else { dt } as f64;
+                let mezcla = 1.0 - (-dt / if humano { 68.0 } else { 32.0 }).exp();
                 let (yaw_anterior, pitch_anterior) =
                     self.direccion_filtrada.unwrap_or((c.yaw, c.pitch));
-                let yaw_filtrado = envolver_angulo(
-                    yaw_anterior + envolver_angulo(c.yaw - yaw_anterior) * mezcla,
-                );
+                let yaw_filtrado =
+                    envolver_angulo(yaw_anterior + envolver_angulo(c.yaw - yaw_anterior) * mezcla);
                 let pitch_filtrado = pitch_anterior + (c.pitch - pitch_anterior) * mezcla;
                 self.direccion_filtrada = Some((yaw_filtrado, pitch_filtrado));
-                if frame.ahora_ms.saturating_sub(self.adquirido_ms) < ajustes.reaccion_ms as u64 {
+                if humano
+                    && frame.ahora_ms.saturating_sub(self.adquirido_ms) < ajustes.reaccion_ms as u64
+                {
                     self.ultimo_ms = Some(frame.ahora_ms);
                     return None;
                 }
-                self.actualizar_deriva(frame.ahora_ms);
-                let variacion = ajustes.variacion_pct as f64 / 100.0;
-                let error_yaw = envolver_angulo(yaw_filtrado - frame.jugador.yaw);
-                let error_pitch = pitch_filtrado - frame.jugador.pitch;
-                let error = error_yaw.hypot(error_pitch);
-                let acercamiento = (error / 12.0).clamp(0.18, 1.0);
-                let limite_yaw = ajustes.yaw_decimas as f64 / 10.0
-                    * acercamiento
-                    * (1.0 + self.deriva_yaw * variacion);
-                let limite_pitch = ajustes.pitch_decimas as f64 / 10.0
-                    * acercamiento
-                    * (1.0 + self.deriva_pitch * variacion);
-                // El error reducido suaviza los últimos grados. Una zona
-                // muerta evita corregir ruido subgrado del movimiento remoto.
-                let yaw = if error_yaw.abs() <= 0.1 { 0.0 } else { error_yaw * 0.45 };
-                let pitch = if error_pitch.abs() <= 0.1 { 0.0 } else { error_pitch * 0.45 };
+                if humano {
+                    self.actualizar_deriva(frame.ahora_ms);
+                } else {
+                    self.ultimo_ms = Some(frame.ahora_ms);
+                }
+                let variacion = if humano {
+                    ajustes.variacion_pct as f64 / 100.0
+                } else {
+                    0.0
+                };
+                // Los sliders expresan grados por 50 ms. El primer paso y los
+                // fotogramas atrasados nunca cobran una corrección acumulada.
+                let paso = PasoCamara {
+                    ahora_ms: frame.ahora_ms,
+                    fraccion_tick: dt / 50.0,
+                    respuesta: 1.0 - (-dt / if humano { 120.0 } else { 78.0 }).exp(),
+                };
+                let delta_yaw = self.horizontal.corregir(
+                    paso,
+                    MedidaEje {
+                        angulo: frame.jugador.yaw,
+                        error: c.delta_yaw,
+                        filtrado: envolver_angulo(yaw_filtrado - frame.jugador.yaw),
+                        margen: c.margen_yaw,
+                        velocidad: ajustes.yaw_decimas as f64 / 10.0
+                            * (1.0 + self.deriva_yaw * variacion),
+                    },
+                );
+                let delta_pitch = self.vertical.corregir(
+                    paso,
+                    MedidaEje {
+                        angulo: frame.jugador.pitch,
+                        error: c.delta_pitch,
+                        filtrado: pitch_filtrado - frame.jugador.pitch,
+                        margen: c.margen_pitch,
+                        velocidad: ajustes.pitch_decimas as f64 / 10.0
+                            * (1.0 + self.deriva_pitch * variacion),
+                    },
+                );
                 Some(SalidaAim::Camara {
                     objetivo: c.objetivo,
-                    delta_yaw: yaw.clamp(-limite_yaw, limite_yaw),
-                    delta_pitch: pitch.clamp(-limite_pitch, limite_pitch),
+                    delta_yaw,
+                    delta_pitch,
                 })
             }
         }

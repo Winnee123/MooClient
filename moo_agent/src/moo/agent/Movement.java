@@ -7,13 +7,16 @@ import java.lang.reflect.Method;
 final class Movement {
     private final Common common;
     private Sprint run;
-    private Jump jump;
-    private Object runningPlayer, runningSettings;
+    private Field jumpTicks;
+    // One attempt per uninterrupted forward movement. Minecraft can end
+    // sprinting (e.g. on a hit) without this controller fighting it next tick.
+    private Object attemptedPlayer, attemptedSettings;
+    private boolean ownsSprint;
 
     Movement(Class<?> playerClass, Class<?> settingsClass) {
         Common shared = null;
         try {
-            shared = new Common(playerClass);
+            shared = new Common(playerClass, settingsClass);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             // A layout mismatch must not prevent the rest of the bridge from starting.
         }
@@ -25,18 +28,27 @@ final class Movement {
             // Sprint and jump delay have independent optional bindings.
         }
         try {
-            jump = new Jump(playerClass, settingsClass);
+            jumpTicks = field(playerClass, int.class, "bn", "jumpTicks");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             // Keep Sprint available even if this build has a different cooldown field.
         }
     }
 
     boolean supportsSprint() { return run != null; }
-    boolean supportsNoJumpDelay() { return jump != null; }
+    boolean supportsNoJumpDelay() { return jumpTicks != null; }
+
+    boolean jumping(Object settings) {
+        if (settings == null || common == null) return false;
+        try {
+            return common.jumping(settings);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return false;
+        }
+    }
 
     void tick(Object player, Object settings, boolean sprint, boolean noJumpDelay) {
-        if (!sprint || player != runningPlayer || settings != runningSettings) release();
-        if (player == null || settings == null || !(sprint && run != null || noJumpDelay && jump != null)) {
+        if (!sprint || player != attemptedPlayer || settings != attemptedSettings) release();
+        if (player == null || settings == null || !(sprint && run != null || noJumpDelay && jumpTicks != null)) {
             return;
         }
         try {
@@ -47,60 +59,80 @@ final class Movement {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError invalid) {
             release();
             run = null;
-            jump = null;
+            jumpTicks = null;
             return;
         }
         if (sprint && run != null) {
             try {
-                if (run.manual(settings)) {
-                    // The user took over. Never cancel their sprint on disable.
-                    runningPlayer = runningSettings = null;
-                } else if (!run.canStart(player, settings)) {
+                boolean manual = run.manual(settings);
+                if (!run.canContinue(player, settings)) {
                     release();
-                } else if (!(Boolean) run.isSprinting.invoke(player)) {
+                } else if (manual || (Boolean) run.isSprinting.invoke(player)) {
+                    // A manual or pre-existing sprint belongs to the player.
+                    if (attemptedPlayer == null || manual) ownsSprint = false;
+                    attemptedPlayer = player;
+                    attemptedSettings = settings;
+                } else if (attemptedPlayer != null) {
+                    // The game cancelled this sprint. Respect that cancellation
+                    // and relinquish ownership even if it starts again later.
+                    ownsSprint = false;
+                } else if (run.canStart(player, settings)) {
                     run.setSprinting.invoke(player, true);
-                    runningPlayer = player;
-                    runningSettings = settings;
+                    attemptedPlayer = player;
+                    attemptedSettings = settings;
+                    ownsSprint = true;
                 }
             } catch (ReflectiveOperationException | RuntimeException | LinkageError invalid) {
                 release();
                 run = null;
             }
         }
-        if (noJumpDelay && jump != null) {
+        if (noJumpDelay && jumpTicks != null) {
             try {
-                jump.update(player, settings);
+                // Vanilla still decides whether to jump. Never generate another jump.
+                if (common.grounded.getBoolean(player) && jumpTicks.getInt(player) > 0
+                        && common.jumping(settings)) {
+                    jumpTicks.setInt(player, 0);
+                }
             } catch (ReflectiveOperationException | RuntimeException | LinkageError invalid) {
-                jump = null;
+                jumpTicks = null;
             }
         }
     }
 
     void release() {
-        if (runningPlayer == null) return;
+        if (attemptedPlayer == null) return;
         try {
-            if (!run.manual(runningSettings) && (Boolean) run.isSprinting.invoke(runningPlayer)) {
-                run.setSprinting.invoke(runningPlayer, false);
+            if (ownsSprint && !run.manual(attemptedSettings) && (Boolean) run.isSprinting.invoke(attemptedPlayer)) {
+                run.setSprinting.invoke(attemptedPlayer, false);
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError invalid) {
             run = null;
         } finally {
-            runningPlayer = runningSettings = null;
+            attemptedPlayer = attemptedSettings = null;
+            ownsSprint = false;
         }
     }
 
     private static final class Common {
-        final Field riding, capabilities, flying;
-        final Method alive, spectator, water, lava;
+        final Field riding, capabilities, flying, grounded, jumpKey;
+        final Method alive, spectator, water, lava, keyDown;
 
-        Common(Class<?> player) throws ReflectiveOperationException {
+        Common(Class<?> player, Class<?> settings) throws ReflectiveOperationException {
             riding = field(player, null, "m", "ridingEntity");
             capabilities = field(player, null, "bA", "capabilities");
             flying = field(capabilities.getType(), boolean.class, "b", "isFlying");
+            grounded = field(player, boolean.class, "C", "onGround");
+            jumpKey = field(settings, null, "ac", "keyBindJump");
+            keyDown = method(jumpKey.getType(), boolean.class, "d", "isKeyDown");
             alive = method(player, boolean.class, "ai", "isEntityAlive");
             spectator = method(player, boolean.class, "v", "isSpectator");
             water = method(player, boolean.class, "V", "isInWater");
             lava = method(player, boolean.class, "ab", "isInLava");
+        }
+
+        boolean jumping(Object settings) throws ReflectiveOperationException {
+            return (Boolean) keyDown.invoke(jumpKey.get(settings));
         }
 
         boolean onFoot(Object player) throws ReflectiveOperationException {
@@ -113,18 +145,18 @@ final class Movement {
 
     private static final class Sprint {
         final Common common;
-        final Field input, forward, collision, allowFlying, sprintKey, sneakKey, blindness;
-        final Method keyDown, isSprinting, setSprinting, using, sneaking, food, level, hasPotion;
+        final Field input, forward, collision, allowFlying, sprintKey, sneakKey, blindness, hurtTime;
+        final Method isSprinting, setSprinting, using, sneaking, food, level, hasPotion;
 
         Sprint(Class<?> player, Class<?> settings, Common common) throws ReflectiveOperationException {
             this.common = common;
             input = field(player, null, "b", "movementInput");
             forward = field(input.getType(), float.class, "b", "moveForward");
             collision = field(player, boolean.class, "D", "isCollidedHorizontally");
+            hurtTime = field(player, int.class, "au", "hurtTime");
             allowFlying = field(common.capabilities.getType(), boolean.class, "c", "allowFlying");
-            sprintKey = field(settings, null, "ae", "keyBindSprint");
+            sprintKey = field(settings, common.jumpKey.getType(), "ae", "keyBindSprint");
             sneakKey = field(settings, sprintKey.getType(), "ad", "keyBindSneak");
-            keyDown = method(sprintKey.getType(), boolean.class, "d", "isKeyDown");
             isSprinting = method(player, boolean.class, "aw", "isSprinting");
             setSprinting = method(player, void.class, "d", "setSprinting", boolean.class);
             using = method(player, boolean.class, "bS", "isUsingItem");
@@ -138,38 +170,23 @@ final class Movement {
         }
 
         boolean manual(Object settings) throws ReflectiveOperationException {
-            return (Boolean) keyDown.invoke(sprintKey.get(settings));
+            return (Boolean) common.keyDown.invoke(sprintKey.get(settings));
         }
 
         boolean canStart(Object player, Object settings) throws ReflectiveOperationException {
+            return common.grounded.getBoolean(player) && hurtTime.getInt(player) == 0
+                    && !common.jumping(settings);
+        }
+
+        boolean canContinue(Object player, Object settings) throws ReflectiveOperationException {
             Object movement = input.get(player);
             return movement != null && forward.getFloat(movement) >= 0.8f
                     && !collision.getBoolean(player) && !(Boolean) sneaking.invoke(player)
-                    && !(Boolean) keyDown.invoke(sneakKey.get(settings))
+                    && !(Boolean) common.keyDown.invoke(sneakKey.get(settings))
                     && !(Boolean) using.invoke(player)
                     && (allowFlying.getBoolean(common.capabilities.get(player))
                         || (Integer) level.invoke(food.invoke(player)) > 6)
                     && !(Boolean) hasPotion.invoke(player, blindness.get(null));
-        }
-    }
-
-    private static final class Jump {
-        final Field ticks, grounded, jumpKey;
-        final Method keyDown;
-
-        Jump(Class<?> player, Class<?> settings) throws ReflectiveOperationException {
-            ticks = field(player, int.class, "bn", "jumpTicks");
-            grounded = field(player, boolean.class, "C", "onGround");
-            jumpKey = field(settings, null, "ac", "keyBindJump");
-            keyDown = method(jumpKey.getType(), boolean.class, "d", "isKeyDown");
-        }
-
-        void update(Object player, Object settings) throws ReflectiveOperationException {
-            // Vanilla still decides whether to jump. Do not synthesize key presses or call jump().
-            if (grounded.getBoolean(player) && ticks.getInt(player) > 0
-                    && (Boolean) keyDown.invoke(jumpKey.get(settings))) {
-                ticks.setInt(player, 0);
-            }
         }
     }
 

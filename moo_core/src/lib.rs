@@ -130,6 +130,16 @@ fn escribir_archivo(ruta: &Path, datos: &str) -> io::Result<()> {
     }
     let tmp = ruta.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, datos)?;
+    // En Windows puede coincidir la lectura breve del agente con el reemplazo.
+    // Solo se reintenta el cambio de nombre, sin abrir ni truncar el destino.
+    for espera in [1, 2, 4, 8] {
+        match fs::rename(&tmp, ruta) {
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                thread::sleep(Duration::from_millis(espera));
+            }
+            resultado => return resultado,
+        }
+    }
     fs::rename(tmp, ruta)
 }
 
@@ -435,8 +445,10 @@ impl App {
     }
     fn tick(&mut self, pid: u32, fin: &AtomicBool) -> bool {
         let ahora = Instant::now();
-        let puente = bridge::ready_for_pid(pid);
+        let informe = bridge::report(pid);
+        let puente = informe.ready;
         let mut pintar = self.actualizar_partida(pid, puente);
+        self.conoce_estado_juego |= informe.detected;
         if self.aviso.as_ref().is_some_and(|a| ahora >= a.1) {
             self.aviso = None;
             pintar = true;
@@ -509,12 +521,17 @@ impl App {
         {
             // El foco o el estado físico pueden cambiar entre el muestreo y
             // SendInput. Se comprueban de nuevo antes de emitir el par.
+            let entrada_final =
+                if self.conoce_estado_juego && self.entrada_suspendida(bridge::report(pid).ready) {
+                    Err(EstadoEntrada::Menu)
+                } else {
+                    entrada_juego(pid)
+                };
             let sigue_abajo = unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0;
             let boton_correcto = match tipo {
                 TipoClic::Manteniendo => sigue_abajo,
                 TipoClic::Pulso => !sigue_abajo,
             };
-            let entrada_final = entrada_juego(pid);
             if entrada_final.is_ok() && boton_correcto && !fin.load(Ordering::Acquire) {
                 let enviado = emitir_clic(tipo);
                 let instante_envio = Instant::now();

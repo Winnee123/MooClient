@@ -80,6 +80,30 @@ fn los_menus_y_la_salida_del_mundo_suspenden_los_clics() {
 }
 
 #[test]
+fn una_lectura_breve_no_interrumpe_la_sesion_al_publicar() {
+    let dir = prueba("writer").dir;
+    let path = dir.join("session.status");
+    escribir_archivo(&path, "anterior").unwrap();
+    let lector = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let liberar = thread::spawn(move || {
+        tx.send(()).unwrap();
+        thread::sleep(Duration::from_millis(3));
+        drop(lector);
+    });
+    rx.recv().unwrap();
+    escribir_archivo(&path, "nuevo").unwrap();
+    liberar.join().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "nuevo");
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn no_abre_dos_ventanas_que_puedan_enviar_clics() {
     let dir = prueba("lock").dir;
     let primero = reservar_hud(&dir).unwrap();

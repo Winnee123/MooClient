@@ -102,18 +102,43 @@ fn ready_status(text: &str, expected_pid: u32, now_ms: u64) -> bool {
     capabilities(text, expected_pid, now_ms).is_some()
 }
 
-pub(crate) fn ready_for_pid(pid: u32) -> Option<Features> {
+#[derive(Default)]
+pub(crate) struct Report {
+    pub detected: bool,
+    pub ready: Option<Features>,
+}
+
+impl Report {
+    fn parse(text: &str, pid: u32, now_ms: u64) -> Self {
+        // Una pantalla de inicio del cliente conectado no equivale a un
+        // cliente sin agente. Bloquear la entrada hasta que cargue el mundo.
+        let detected = pid != 0
+            && text.lines().any(|line| {
+                line.strip_prefix("pid=")
+                    .and_then(|p| p.parse::<u32>().ok())
+                    == Some(pid)
+            });
+        Self {
+            detected,
+            ready: capabilities(text, pid, now_ms),
+        }
+    }
+}
+
+pub(crate) fn report(pid: u32) -> Report {
     let Some(root) = std::env::var_os("LOCALAPPDATA") else {
-        return None;
+        return Report::default();
     };
     let path = PathBuf::from(root).join("MooClient").join("bridge.status");
     let Ok(metadata) = fs::metadata(&path) else {
-        return None;
+        return Report::default();
     };
     if !metadata.is_file() || metadata.len() > MAX_STATUS_BYTES {
-        return None;
+        return Report::default();
     }
-    capabilities(&fs::read_to_string(path).ok()?, pid, epoch_ms())
+    fs::read_to_string(path)
+        .map(|text| Report::parse(&text, pid, epoch_ms()))
+        .unwrap_or_default()
 }
 
 /// Los permisos pertenecen al HUD de la partida en primer plano. Nunca se
@@ -276,6 +301,16 @@ mod tests {
             1234,
             10_001
         ));
+    }
+
+    #[test]
+    fn el_menu_previo_al_primer_mundo_bloquea_solo_la_ventana_correspondiente() {
+        let esperando = STATUS
+            .replace("state=ready", "state=waiting_world")
+            .replace("world_ticks=2", "world_ticks=0");
+        let reporte = Report::parse(&esperando, 1234, 10001);
+        assert!(reporte.detected && reporte.ready.is_none());
+        assert!(!Report::parse(&esperando, 1235, 10001).detected);
     }
 
     #[test]

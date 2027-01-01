@@ -49,17 +49,23 @@ la señal caduca a los 750 ms de la última renovación.
   visible hasta el objetivo en una sola actualización. Usa el camino angular
   corto y respeta sus propios límites de campo de visión y alcance. Se activa
   al atacar y se suspende al minar, usar un objeto o abrir una pantalla.
-  Normal y Human conservan sus velocidades y ajustes.
+  Normal y Human reparten los giros según el tiempo entre actualizaciones.
+  Al centrar la mira, los pequeños cambios de posición del jugador dejan de
+  generar correcciones. Cuando Minecraft confirma que la mira ya está sobre
+  un jugador, el módulo deja de mover la cámara.
 - En **Move → Sprint**, avanza para correr. Agacharse, una colisión frontal,
-  usar un objeto o tener hambre insuficiente impiden iniciar la carrera
-  automática. Al tomar el control con tu tecla de sprint, la decisión queda
-  en manos del juego.
+  usar un objeto o tener poca comida impiden iniciar la carrera automática.
+  Sprint solo puede arrancar en el suelo, sin daño reciente y con la tecla
+  de salto suelta. Si Minecraft corta la carrera mientras avanzas, suelta
+  la tecla de avance y vuelve a pulsarla. Tu tecla de sprint tiene prioridad.
 - En **Move → No Jump Delay**, mantén pulsada tu tecla de salto. La opción
   quita la espera al estar de pie en el suelo. El juego sigue controlando el
-  salto, sin generar pulsaciones adicionales.
+  salto, sin generar pulsaciones adicionales. Mientras mantienes la tecla
+  pulsada, Jump Reset no solicita otro salto al recibir un golpe.
 - En **Combat → Auto Clicker**, el siguiente intervalo empieza cuando Windows
   termina de procesar el envío. Se cancelan los clics pendientes al perder
-  el foco, desactivar el módulo o abrir el menú. En Hold, suelta el botón
+  el foco, desactivar el módulo o abrir el menú. Con el puente detectado se
+  espera a que cargue el mundo antes de enviar clics. En Hold, suelta el botón
   que usaste en otra ventana antes de reanudar. Solo puede haber un HUD
   de esta versión abierto a la vez.
 

@@ -117,6 +117,7 @@ pub fn nombre_tecla_auto_clicker(vk: u32) -> String {
         0x70..=0x7b => format!("f{}", vk - 0x6f),
         0x41..=0x5a | 0x30..=0x39 => (vk as u8 as char).to_ascii_lowercase().to_string(),
         0x20 => "space".into(),
+        0x08 => "backspace".into(),
         0x09 => "tab".into(),
         0x11 | 0xa2 | 0xa3 => "ctrl".into(),
         0x12 | 0xa4 | 0xa5 => "alt".into(),
@@ -819,6 +820,7 @@ mod tests {
         assert!(!tecla_auto_clicker_valida(0x01));
         assert!(!tecla_auto_clicker_valida(0xa1));
         assert_eq!(nombre_tecla_auto_clicker(0x75), "f6");
+        assert_eq!(nombre_tecla_auto_clicker(0x08), "backspace");
         assert_eq!(nombre_tecla_auto_clicker(0x47), "g");
     }
 

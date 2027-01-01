@@ -20,11 +20,21 @@ fn tick(
     player: &mut JugadorVista,
     target_x: f64,
 ) -> (f64, f64) {
+    sample(aim, config, now_ms, player, [target_x, 0.0, 3.0])
+}
+
+fn sample(
+    aim: &mut AimAssist,
+    config: &Config,
+    now_ms: u64,
+    player: &mut JugadorVista,
+    [x, y, z]: [f64; 3],
+) -> (f64, f64) {
     let target = [Objetivo {
         id: "bot",
-        x: target_x,
-        y: 0.0,
-        z: 3.0,
+        x,
+        y,
+        z,
         altura: 1.8,
         elegible: true,
         visible: true,
@@ -70,6 +80,73 @@ fn player() -> JugadorVista {
 }
 
 #[test]
+fn close_range_position_noise_does_not_move_a_centered_camera() {
+    for mode in [ModoAim::Normal, ModoAim::Human] {
+        let mut config = config_human();
+        config.aim_modo = mode;
+        config.aim_normal.fov_grados = 90;
+        config.aim_normal.yaw_decimas = 65;
+        config.aim_normal.pitch_decimas = 38;
+        for distance in [1.0, 3.0] {
+            let mut p = player();
+            p.pitch = 0.36f64.atan2(distance).to_degrees();
+            let mut aim = AimAssist::default();
+            let mut motion = 0.0;
+            for i in 0..120 {
+                let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let (yaw, pitch) = sample(
+                    &mut aim,
+                    &config,
+                    i * 8,
+                    &mut p,
+                    [0.02 * sign, 0.03 * sign, distance],
+                );
+                motion += yaw.abs() + pitch.abs();
+            }
+            assert_eq!(motion, 0.0, "{mode:?} at {distance} blocks");
+        }
+    }
+}
+
+#[test]
+fn normal_distributes_the_speed_limit_without_a_stall_or_a_catchup_jump() {
+    let mut cfg = Config::default();
+    cfg.aim_normal.fov_grados = 90;
+    cfg.aim_normal.yaw_decimas = 65;
+    cfg.aim_normal.alcance_decimas = 60;
+    let mut p = player();
+    let mut aim = AimAssist::default();
+    for i in 0..6 {
+        let (yaw, _) = tick(&mut aim, &cfg, i * 8, &mut p, 3.0);
+        assert!(yaw < 0.0 && yaw.abs() <= 1.041, "oversized step {yaw}");
+    }
+    assert!((p.yaw + 6.24).abs() < 0.01);
+    assert_eq!(tick(&mut aim, &cfg, 40, &mut p, 3.0), (0.0, 0.0));
+    let (after_stall, _) = tick(&mut aim, &cfg, 530, &mut p, 3.0);
+    assert!(after_stall.abs() <= 4.17);
+}
+
+#[test]
+fn neither_mode_fights_manual_input_or_follows_a_stale_direction() {
+    for mode in [ModoAim::Normal, ModoAim::Human] {
+        let mut config = config_human();
+        config.aim_modo = mode;
+        let mut aim = AimAssist::default();
+        let mut p = player();
+        assert!(tick(&mut aim, &config, 0, &mut p, 0.9).0 < 0.0);
+        p.yaw += 3.0;
+        assert_eq!(tick(&mut aim, &config, 16, &mut p, 0.9).0, 0.0);
+        assert_eq!(tick(&mut aim, &config, 64, &mut p, 0.9).0, 0.0);
+        assert!(tick(&mut aim, &config, 120, &mut p, 0.9).0 < 0.0);
+        assert!(tick(&mut aim, &config, 128, &mut p, -0.9).0 >= 0.0);
+        assert_eq!(
+            sample(&mut aim, &config, 144, &mut p, [0.02, 0.0, 0.01]),
+            (0.0, 0.0)
+        );
+    }
+}
+
+#[test]
 fn fixed_target_converges_without_continuous_camera_tremor() {
     let config = config_human();
     let mut aim = AimAssist::default();
@@ -78,8 +155,14 @@ fn fixed_target_converges_without_continuous_camera_tremor() {
     for step in 0..100 {
         let (yaw, pitch) = tick(&mut aim, &config, step * 50, &mut player, 0.9);
         if step < 40 {
-            assert!(yaw <= 0.0001, "yaw reversed direction while acquiring a fixed target");
-            assert!(pitch >= -0.0001, "pitch reversed direction while acquiring a fixed target");
+            assert!(
+                yaw <= 0.0001,
+                "yaw reversed direction while acquiring a fixed target"
+            );
+            assert!(
+                pitch >= -0.0001,
+                "pitch reversed direction while acquiring a fixed target"
+            );
         }
         if step >= 40 {
             steady_motion += yaw.abs() + pitch.abs();
@@ -87,8 +170,14 @@ fn fixed_target_converges_without_continuous_camera_tremor() {
     }
     let expected_yaw = 3.0_f64.atan2(0.9).to_degrees() - 90.0;
     let expected_pitch = -(-0.36_f64).atan2(0.9_f64.hypot(3.0)).to_degrees();
-    assert!((player.yaw - expected_yaw).abs() < 0.25, "yaw must converge");
-    assert!((player.pitch - expected_pitch).abs() < 0.25, "pitch must converge");
+    assert!(
+        (player.yaw - expected_yaw).abs() < 0.25,
+        "yaw must converge"
+    );
+    assert!(
+        (player.pitch - expected_pitch).abs() < 0.25,
+        "pitch must converge"
+    );
     assert!(
         steady_motion < 0.01,
         "stationary target caused {steady_motion:.3} degrees of camera motion after settling"
@@ -165,6 +254,9 @@ fn nearby_players_do_not_exchange_target_on_each_snapshot() {
                 minando: false,
             },
         );
-        assert!(matches!(output, Some(SalidaAim::Camara { objetivo: "a", .. })));
+        assert!(matches!(
+            output,
+            Some(SalidaAim::Camara { objetivo: "a", .. })
+        ));
     }
 }

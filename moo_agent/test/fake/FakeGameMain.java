@@ -104,6 +104,7 @@ public final class FakeGameMain {
                     + firstStatus.replace('\n', ','));
         }
 
+        checkCrosshair(game, target);
         game.gameThread.submit(() -> game.h.au = 10).get();
         until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
         while (System.nanoTime() < until && game.h.jumps == 0) Thread.sleep(25);
@@ -157,6 +158,36 @@ public final class FakeGameMain {
         System.out.println("Synthetic game passed (visible Silent, Sprint, No Jump Delay, Jump Reset, startup, forced exit, close)");
     }
 
+    private static void checkCrosshair(ave game, bde target) throws Exception {
+        game.gameThread.submit(() -> {
+            game.s = new auh();
+            game.s.a = auh.Kind.ENTITY;
+            game.s.d = target;
+            game.h.A = game.h.y = -16f;
+            game.h.B = game.h.z = 1f;
+            game.h.turns = 0;
+        }).get();
+        for (int i = 0; i < 8; i++) {
+            double noise = i % 2 == 0 ? 0.02 : -0.02;
+            game.gameThread.submit(() -> { target.s = 1.0 + noise; target.t = noise; }).get();
+            Thread.sleep(25);
+        }
+        if (game.h.turns != 0 || game.h.y != -16f || game.h.z != 1f) {
+            throw new AssertionError("Camera moved while the crosshair was already on a player");
+        }
+        game.gameThread.submit(() -> {
+            game.s = null;
+            target.s = 1.0;
+            target.t = 0;
+            game.h.A = game.h.y = 0f;
+            game.h.B = game.h.z = 0f;
+        }).get();
+        Thread.sleep(250);
+        if (game.h.turns < 2 || game.h.y >= 0 || game.h.y < -18.44f) {
+            throw new AssertionError("Normal did not resume smoothly after leaving the hitbox");
+        }
+    }
+
     private static void checkMovementAndInstantTurn(ave game, bde target, Path config) throws Exception {
         game.gameThread.submit(() -> {
             game.t.ai.h = false;
@@ -187,6 +218,15 @@ public final class FakeGameMain {
         }
         game.gameThread.submit(() -> {
             game.h.food.level = 20;
+            game.h.au = 10;
+        }).get();
+        Thread.sleep(180);
+        if (game.h.jumps != 2 || game.h.sprinting) {
+            throw new AssertionError("Held jump caused a second impulse or forced a sprint");
+        }
+        game.gameThread.submit(() -> {
+            game.h.au = 0;
+            game.t.ac.h = false;
             game.h.A = game.h.y = 360f;
             game.h.B = game.h.z = 0;
             target.s = 3.0;
@@ -201,12 +241,15 @@ public final class FakeGameMain {
             throw new AssertionError("Silent did not turn visibly in one update: " + game.h.y
                     + " turns=" + game.h.turns);
         }
-        game.gameThread.submit(() -> { game.m = new Object(); game.h.bn = 7; }).get();
+        game.gameThread.submit(() -> { game.m = new Object(); game.h.bn = 7; game.t.ac.h = true; }).get();
         Thread.sleep(180);
         if (game.h.sprinting || game.h.bn != 7) throw new AssertionError("Menu did not suspend movement");
         String paused = new String(Files.readAllBytes(config.resolveSibling("bridge.status")), StandardCharsets.UTF_8);
         if (!paused.contains("state=paused\n")) throw new AssertionError("HUD was not told to pause input");
         game.gameThread.submit(() -> game.m = null).get();
+        Thread.sleep(180);
+        if (game.h.sprinting || game.h.bn != 0) throw new AssertionError("Sprint started with jump held");
+        game.gameThread.submit(() -> game.t.ac.h = false).get();
         Thread.sleep(180);
         if (!game.h.sprinting || game.h.bn != 0) throw new AssertionError("Movement did not resume");
         String resumed = new String(Files.readAllBytes(config.resolveSibling("bridge.status")), StandardCharsets.UTF_8);
@@ -235,7 +278,15 @@ public final class FakeGameMain {
                 + "\npid=42\ngame_pid=" + pid + "\naim=1\njump=1\nsprint=1\nno_jump_delay=1\nupdated_ms="
                 + System.currentTimeMillis() + "\n")
                 .getBytes(StandardCharsets.UTF_8));
-        Files.move(temp, session, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        for (int retry = 0; ; retry++) {
+            try {
+                Files.move(temp, session, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                return;
+            } catch (java.nio.file.AccessDeniedException sharing) {
+                if (retry == 4) throw sharing;
+                Thread.sleep(1L << retry);
+            }
+        }
     }
 
     private static long counter(String status, String name) {
@@ -333,4 +384,4 @@ final class bdb extends adm {}
 final class wl { public boolean b, c; }
 final class avh { public avb ai = new avb(), ac = new avb(), ad = new avb(), ae = new avb(); }
 final class avb { public boolean h; public boolean d() { return h; } }
-final class auh { public Kind a; enum Kind { MISS, BLOCK, ENTITY } }
+final class auh { public Kind a; public pk d; enum Kind { MISS, BLOCK, ENTITY } }

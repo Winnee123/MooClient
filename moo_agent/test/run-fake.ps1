@@ -33,8 +33,9 @@ $config = @'
 [IO.File]::WriteAllText((Join-Path $configDir 'config.json'), $config,
     (New-Object System.Text.UTF8Encoding($false)))
 
-& javac -source 8 -target 8 -encoding UTF-8 -d $classes `
-    (Join-Path $PSScriptRoot 'fake/FakeGameMain.java')
+& javac -source 8 -target 8 -encoding UTF-8 -cp $AgentJar -d $classes `
+    (Join-Path $PSScriptRoot 'fake/FakeGameMain.java') `
+    (Join-Path $PSScriptRoot 'moo/agent/MovementTest.java')
 if ($LASTEXITCODE -ne 0) { throw 'Fake game compilation failed' }
 
 $oldAppData = $env:APPDATA
@@ -45,6 +46,8 @@ try {
     $env:LOCALAPPDATA = $data
     $env:MOO_FAKE_ROOT = $data
     $classpath = $AgentJar + [IO.Path]::PathSeparator + $classes
+    & $JavaExe -cp $classpath moo.agent.MovementTest
+    if ($LASTEXITCODE -ne 0) { throw 'Movement test failed' }
     & $JavaExe '-XX:+DisableAttachMechanism' "-javaagent:$AgentJar" -cp $classpath FakeGameMain
     if ($LASTEXITCODE -ne 0) { throw 'Synthetic game bridge test failed' }
 } finally {
