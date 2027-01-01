@@ -73,31 +73,95 @@ pub struct Tema {
 /// El HUD sobre el mundo conserva fondos oscuros para resultar legible tanto
 /// sobre cielo claro como sobre cuevas. El acento sigue siendo configurable.
 pub fn tema(acento: Color) -> Tema {
-    let claro = acento.mezclar(Color::new(255, 245, 229), 72);
     Tema {
         acento: acento.colorref(),
-        acento_claro: claro.colorref(),
-        borde: rgb(121, 113, 101),
-        borde_suave: rgb(83, 78, 71),
-        fondo: rgb(29, 31, 29),
-        fondo2: rgb(42, 44, 40),
-        texto: rgb(249, 244, 233),
-        texto_dim: rgb(207, 199, 184),
+        acento_claro: acento.mezclar(Color::new(243, 249, 255), 90).colorref(),
+        borde: rgb(77, 89, 111),
+        borde_suave: rgb(51, 61, 81),
+        fondo: rgb(14, 18, 28),
+        fondo2: rgb(30, 37, 51),
+        texto: rgb(245, 248, 255),
+        texto_dim: rgb(184, 196, 217),
     }
 }
 
-/// Los controles del menú y el acento configurable del HUD son independientes.
 pub fn tema_panel() -> Tema {
-    Tema {
-        acento: rgb(255, 156, 183),
-        acento_claro: rgb(255, 202, 216),
-        borde: rgb(74, 67, 77),
-        borde_suave: rgb(52, 48, 58),
-        fondo: rgb(22, 21, 26),
-        fondo2: rgb(32, 31, 38),
-        texto: rgb(249, 245, 239),
-        texto_dim: rgb(181, 175, 188),
+    let mut t = tema(Color::new(255, 148, 179));
+    t.borde_suave = rgb(44, 51, 68);
+    t.fondo = rgb(16, 19, 29);
+    t.fondo2 = rgb(29, 34, 48);
+    t
+}
+
+/// Mantiene el recorte del contenedor aun cuando el panel usa coordenadas a escala.
+pub unsafe fn degradado(hdc: HDC, c: Caja, arriba: u32, abajo: u32) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GdiGradientFill, GRADIENT_FILL_RECT_V, GRADIENT_RECT, TRIVERTEX,
+    };
+    let punto = |x, y, tono: u32| TRIVERTEX {
+        x,
+        y,
+        Red: ((tono & 255) << 8) as u16,
+        Green: (tono & 0xff00) as u16,
+        Blue: ((tono >> 8) & 0xff00) as u16,
+        Alpha: 0,
+    };
+    let puntos = [punto(c.l, c.t, arriba), punto(c.r, c.b, abajo)];
+    let rect = GRADIENT_RECT {
+        UpperLeft: 0,
+        LowerRight: 1,
+    };
+    GdiGradientFill(
+        hdc,
+        puntos.as_ptr(),
+        2,
+        std::ptr::from_ref(&rect).cast(),
+        1,
+        GRADIENT_FILL_RECT_V,
+    );
+}
+
+pub unsafe fn superficie(hdc: HDC, c: Caja, radio: i32, arriba: u32, abajo: u32, borde: u32) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BeginPath, EndPath, RestoreDC, SaveDC, SelectClipPath, RGN_AND,
+    };
+    if c.ancho() <= 0 || c.alto() <= 0 {
+        return;
     }
+    pintar_relleno(hdc, c, radio, abajo, borde, 1);
+    if c.ancho() <= 3 || c.alto() <= 3 || arriba == abajo {
+        return;
+    }
+    let estado = SaveDC(hdc);
+    if estado == 0 {
+        return;
+    }
+    let d = 2 * (radio - 1).max(0);
+    if BeginPath(hdc) != 0
+        && RoundRect(hdc, c.l + 1, c.t + 1, c.r - 1, c.b - 1, d, d) != 0
+        && EndPath(hdc) != 0
+        && SelectClipPath(hdc, RGN_AND) != 0
+    {
+        degradado(hdc, c, arriba, abajo);
+    }
+    RestoreDC(hdc, estado);
+}
+
+pub fn titulo(nombre: &str) -> String {
+    nombre
+        .split_whitespace()
+        .map(|p| match p {
+            "esp" | "gui" | "hud" | "cps" | "afk" | "fps" | "tnt" => p.to_ascii_uppercase(),
+            _ => {
+                let mut palabra = p.to_owned();
+                if let Some(inicio) = palabra.get_mut(..1) {
+                    inicio.make_ascii_uppercase();
+                }
+                palabra
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Mezcla dos COLORREF con el mismo criterio que `Color::mezclar`.
@@ -204,7 +268,7 @@ pub unsafe fn pintar_interruptor(hdc: HDC, caja: Caja, activo: bool, tema: &Tema
     let (fondo, color) = if activo {
         (tema.acento, rgb(255, 249, 244))
     } else {
-        (rgb(68, 65, 76), rgb(186, 182, 195))
+        (rgb(58, 68, 89), rgb(192, 203, 224))
     };
     let radio = caja.alto() / 2;
     let cx = if activo {
@@ -213,7 +277,22 @@ pub unsafe fn pintar_interruptor(hdc: HDC, caja: Caja, activo: bool, tema: &Tema
         caja.l + radio
     };
     unsafe {
-        pintar_relleno(hdc, caja, radio, fondo, fondo, 1);
+        superficie(
+            hdc,
+            caja,
+            radio,
+            mezclar_ref(fondo, tema.texto, 24),
+            fondo,
+            mezclar_ref(fondo, tema.texto, 36),
+        );
+        pintar_circulo(
+            hdc,
+            cx,
+            caja.t + radio + 1,
+            radio - 2,
+            mezclar_ref(fondo, tema.fondo, 85),
+            fondo,
+        );
         pintar_circulo(hdc, cx, caja.t + radio, radio - 2, color, color);
     }
 }
@@ -221,7 +300,7 @@ pub unsafe fn pintar_interruptor(hdc: HDC, caja: Caja, activo: bool, tema: &Tema
 /// Caja del interruptor alineado a la derecha dentro de una fila.
 pub fn caja_interruptor(fila: Caja) -> Caja {
     let cy = (fila.t + fila.b) / 2;
-    Caja::nueva(fila.r - 42, cy - 7, fila.r - 14, cy + 7)
+    Caja::nueva(fila.r - 46, cy - 8, fila.r - 14, cy + 8)
 }
 
 /// Botón circular (pulgar de slider / perilla).

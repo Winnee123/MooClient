@@ -1,13 +1,15 @@
-//! ABI C estable para que un adaptador autorizado del cliente de juego
-//! entregue snapshots reales a los motores de MooClient.
+//! ABI C y puente JNI para recibir snapshots del agente propio de MooClient.
 //!
 //! Esta DLL NO descubre la JVM ni inspecciona memoria del proceso. El host
-//! debe obtener los datos por una integración compatible y llamar a moo_tick
-//! desde su ciclo de juego. Los punteros sólo son válidos durante cada llamada.
+//! obtiene los datos en el ciclo de juego y llama a los métodos JNI o a
+//! `moo_runtime_tick`. Los punteros C sólo son válidos durante cada llamada.
 
 use moo_core::aim_assist::{AimAssist, Fotograma, JugadorVista, Objetivo, SalidaAim};
 use moo_core::config::{Config, ModoAim};
+use moo_core::jump_reset::JumpReset;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+mod jni_bridge;
 
 const MAX_TARGETS: usize = 4096;
 
@@ -44,7 +46,7 @@ pub struct MooFrame {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct MooOutput {
-    /// 0 = sin salida, 1 = rotación de cámara, 2 = rotación para servidor.
+    /// 0 = sin salida, 1 = desplazamiento de cámara, 2 = ángulos absolutos.
     pub kind: u32,
     /// Identificador opaco suministrado por el host en MooTarget.id.
     pub target_id: u64,
@@ -52,8 +54,10 @@ pub struct MooOutput {
     pub pitch: f64,
 }
 
+#[derive(Default)]
 pub struct MooRuntime {
     aim: AimAssist,
+    jump: JumpReset,
     config: Config,
 }
 
@@ -64,10 +68,7 @@ pub extern "C" fn moo_abi_version() -> u32 {
 
 #[no_mangle]
 pub extern "C" fn moo_runtime_create() -> *mut MooRuntime {
-    Box::into_raw(Box::new(MooRuntime {
-        aim: AimAssist::default(),
-        config: Config::default(),
-    }))
+    Box::into_raw(Box::new(MooRuntime::default()))
 }
 
 #[no_mangle]
@@ -90,15 +91,19 @@ pub unsafe extern "C" fn moo_runtime_configure(
     reaction_ms: u32,
     variation_percent: u32,
 ) -> i32 {
-    let Some(runtime) = runtime.as_mut() else { return -1 };
+    let Some(runtime) = runtime.as_mut() else {
+        return -1;
+    };
     let mode = match mode {
         0 => ModoAim::Normal,
         1 => ModoAim::Silent,
         2 => ModoAim::Human,
         _ => return -2,
     };
+    let mode_changed = runtime.config.aim_modo != mode;
     runtime.config.aim_modo = mode;
     let settings = runtime.config.ajustes_aim_mut(mode);
+    let previous = *settings;
     settings.fov_grados = fov_degrees;
     settings.alcance_decimas = range_tenths;
     settings.yaw_decimas = yaw_speed_tenths;
@@ -106,13 +111,14 @@ pub unsafe extern "C" fn moo_runtime_configure(
     settings.reaccion_ms = reaction_ms;
     settings.variacion_pct = variation_percent;
     settings.limitar();
-    runtime.aim.reiniciar();
+    if mode_changed || previous != *settings {
+        runtime.aim.reiniciar();
+    }
     0
 }
 
-/// Procesa un snapshot. Retorna 0 si no hay salida, 1 para cámara o 2 para
-/// servidor. El host es responsable de aplicar la salida en el contexto
-/// correcto del juego; este crate no modifica objetos Minecraft.
+/// Procesa un snapshot. Retorna 0 sin salida, 1 para movimiento relativo y
+/// 2 para ángulos absolutos. El host aplica el giro en el hilo del juego.
 #[no_mangle]
 pub unsafe extern "C" fn moo_runtime_tick(
     runtime: *mut MooRuntime,
@@ -171,13 +177,21 @@ pub unsafe extern "C" fn moo_runtime_tick(
         let mut out = MooOutput::default();
         if let Some(value) = runtime.aim.avanzar(&runtime.config, snapshot) {
             match value {
-                SalidaAim::Camara { objetivo, delta_yaw, delta_pitch } => {
+                SalidaAim::Camara {
+                    objetivo,
+                    delta_yaw,
+                    delta_pitch,
+                } => {
                     out.kind = 1;
                     out.target_id = objetivo.parse().unwrap_or(0);
                     out.yaw = delta_yaw;
                     out.pitch = delta_pitch;
                 }
-                SalidaAim::Servidor { objetivo, yaw, pitch } => {
+                SalidaAim::Servidor {
+                    objetivo,
+                    yaw,
+                    pitch,
+                } => {
                     out.kind = 2;
                     out.target_id = objetivo.parse().unwrap_or(0);
                     out.yaw = yaw;
@@ -194,7 +208,9 @@ pub unsafe extern "C" fn moo_runtime_tick(
 /// Reinicia la adquisición/reacción del motor.
 #[no_mangle]
 pub unsafe extern "C" fn moo_runtime_reset(runtime: *mut MooRuntime) -> i32 {
-    let Some(runtime) = runtime.as_mut() else { return -1 };
+    let Some(runtime) = runtime.as_mut() else {
+        return -1;
+    };
     runtime.aim.reiniciar();
     0
 }
@@ -215,14 +231,8 @@ mod tests {
     fn valida_modo_y_rechaza_contexto_nulo() {
         let runtime = moo_runtime_create();
         unsafe {
-            assert_eq!(
-                moo_runtime_configure(runtime, 99, 90, 40, 30, 30, 0, 0),
-                -2
-            );
-            assert_eq!(
-                moo_runtime_configure(runtime, 0, 90, 40, 30, 30, 0, 0),
-                0
-            );
+            assert_eq!(moo_runtime_configure(runtime, 99, 90, 40, 30, 30, 0, 0), -2);
+            assert_eq!(moo_runtime_configure(runtime, 0, 90, 40, 30, 30, 0, 0), 0);
             assert_eq!(
                 moo_runtime_configure(std::ptr::null_mut(), 0, 90, 40, 30, 30, 0, 0),
                 -1
@@ -249,15 +259,7 @@ mod tests {
             pitch: 99.0,
         };
 
-        let result = unsafe {
-            moo_runtime_tick(
-                runtime,
-                &frame,
-                std::ptr::null(),
-                0,
-                &mut output,
-            )
-        };
+        let result = unsafe { moo_runtime_tick(runtime, &frame, std::ptr::null(), 0, &mut output) };
 
         assert_eq!(result, 0);
         assert_eq!(output.kind, 0);
@@ -275,23 +277,11 @@ mod tests {
 
         unsafe {
             assert_eq!(
-                moo_runtime_tick(
-                    runtime,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    0,
-                    &mut output
-                ),
+                moo_runtime_tick(runtime, std::ptr::null(), std::ptr::null(), 0, &mut output),
                 -1
             );
             assert_eq!(
-                moo_runtime_tick(
-                    runtime,
-                    &frame,
-                    std::ptr::null(),
-                    1,
-                    &mut output
-                ),
+                moo_runtime_tick(runtime, &frame, std::ptr::null(), 1, &mut output),
                 -2
             );
             assert_eq!(
@@ -331,7 +321,10 @@ mod tests {
         let mut output = MooOutput::default();
         unsafe {
             assert_eq!(moo_runtime_configure(runtime, 0, 90, 60, 30, 30, 0, 0), 0);
-            assert_eq!(moo_runtime_tick(runtime, &frame, &target, 1, &mut output), 1);
+            assert_eq!(
+                moo_runtime_tick(runtime, &frame, &target, 1, &mut output),
+                1
+            );
             assert_eq!(output.kind, 1);
             assert_eq!(output.target_id, 42);
             assert!(output.yaw.is_finite());
@@ -365,7 +358,10 @@ mod tests {
         let mut output = MooOutput::default();
         unsafe {
             assert_eq!(moo_runtime_configure(runtime, 1, 90, 60, 30, 30, 0, 0), 0);
-            assert_eq!(moo_runtime_tick(runtime, &frame, &target, 1, &mut output), 2);
+            assert_eq!(
+                moo_runtime_tick(runtime, &frame, &target, 1, &mut output),
+                2
+            );
             assert_eq!(output.kind, 2);
             assert_eq!(output.target_id, 77);
             assert!(output.yaw.abs() < 1.0);
@@ -374,4 +370,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn configurar_valores_identicos_no_reinicia_reaccion_human() {
+        let runtime = moo_runtime_create();
+        let mut frame = MooFrame {
+            enabled: 1,
+            focused: 1,
+            attacking: 1,
+            eye_height: 1.62,
+            ..MooFrame::default()
+        };
+        let target = MooTarget {
+            id: 17,
+            x: 1.0,
+            z: 3.0,
+            height: 1.8,
+            eligible: 1,
+            visible: 1,
+            ..MooTarget::default()
+        };
+        let mut output = MooOutput::default();
+        unsafe {
+            assert_eq!(moo_runtime_configure(runtime, 2, 90, 60, 25, 18, 100, 0), 0);
+            assert_eq!(
+                moo_runtime_tick(runtime, &frame, &target, 1, &mut output),
+                0
+            );
+            frame.now_ms = 50;
+            assert_eq!(moo_runtime_configure(runtime, 2, 90, 60, 25, 18, 100, 0), 0);
+            assert_eq!(
+                moo_runtime_tick(runtime, &frame, &target, 1, &mut output),
+                0
+            );
+            frame.now_ms = 100;
+            assert_eq!(
+                moo_runtime_tick(runtime, &frame, &target, 1, &mut output),
+                1
+            );
+            moo_runtime_destroy(runtime);
+        }
+    }
 }

@@ -4,6 +4,7 @@ use crate::{
     config::{
         Config, ModoAim, AIM_ALCANCE_MAX, AIM_ALCANCE_MIN, AIM_FOV_MAX, AIM_FOV_MIN,
         AIM_REACCION_MAX, AIM_VARIACION_MAX, AIM_VELOCIDAD_MAX, AIM_VELOCIDAD_MIN,
+        JUMP_RESET_ESPERA_MAX,
     },
     grafico::{caja_interruptor, Caja},
     modules::{indices_de, Categoria, MODULOS},
@@ -19,6 +20,15 @@ pub const RANGOS_AIM: [(u32, u32); 6] = [
     (0, AIM_VARIACION_MAX),
 ];
 
+/// Probabilidad, precisión mínima y máxima, retraso y espera límite.
+pub const RANGOS_JUMP_RESET: [(u32, u32); 5] = [
+    (0, 100),
+    (0, 100),
+    (0, 100),
+    (0, JUMP_RESET_ESPERA_MAX),
+    (0, JUMP_RESET_ESPERA_MAX),
+];
+
 pub fn ajuste_aim_visible(modo: ModoAim, indice: usize) -> bool {
     match modo {
         ModoAim::Silent => indice < 2,
@@ -31,6 +41,7 @@ pub const NOMBRES_HUD: [&str; 3] = ["watermark", "arraylist", "keystrokes"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hover {
+    Preferencia(usize),
     Pestana(usize),
     Volver,
     Cerrar,
@@ -55,6 +66,8 @@ pub enum Hover {
     AutoClickerAgotamiento,
     AimModo(usize),
     AimSlider(usize),
+    JumpResetSlider(usize),
+    Visual(usize),
     Perfil,
     Importar,
 }
@@ -110,6 +123,7 @@ pub fn layout_panel(w: i32, h: i32) -> PanelLayout {
 }
 
 pub struct HudPagina {
+    pub previa: Caja,
     /// Vista desplazable del HUD; la barra ocupa su canaleta derecha.
     pub area_lista: Caja,
     pub max_scroll: usize,
@@ -131,14 +145,24 @@ pub fn layout_hud_pagina(lp: &PanelLayout, scroll: usize) -> HudPagina {
     let max_scroll = (ALTO_HUD - c.alto()).max(0) as usize;
     let desplazamiento = scroll.min(max_scroll) as i32;
     let y = |n: i32| c.t + n - desplazamiento;
+    let derecha = if c.ancho() >= 660 {
+        c.l + c.ancho() * 41 / 100
+    } else {
+        c.r
+    };
+    let previa = if derecha < c.r {
+        Caja::nueva(derecha + 14, y(0), c.r, y(208))
+    } else {
+        Caja::default()
+    };
     let mut filas = [Caja::nueva(0, 0, 0, 0); 3];
     for (i, fila) in filas.iter_mut().enumerate() {
         let inicio = i as i32 * 54;
-        *fila = Caja::nueva(c.l, y(inicio), c.r, y(inicio + 48));
+        *fila = Caja::nueva(c.l, y(inicio), derecha, y(inicio + 48));
     }
-    let medio = (c.l + c.r) / 2;
+    let medio = (c.l + derecha) / 2;
     let editar = Caja::nueva(c.l, y(166), medio - 6, y(208));
-    let restablecer = Caja::nueva(medio + 6, y(166), c.r, y(208));
+    let restablecer = Caja::nueva(medio + 6, y(166), derecha, y(208));
     let etiqueta = Caja::nueva(c.l, y(222), c.r, y(244));
     let mut muestras = [Caja::nueva(0, 0, 0, 0); 8];
     for (i, muestra) in muestras.iter_mut().enumerate() {
@@ -153,6 +177,7 @@ pub fn layout_hud_pagina(lp: &PanelLayout, scroll: usize) -> HudPagina {
         *pista = Caja::nueva(c.l + 24, cy - 6, c.r - 44, cy + 6);
     }
     HudPagina {
+        previa,
         area_lista,
         max_scroll,
         filas,
@@ -174,6 +199,7 @@ pub struct FilaModulo {
 /// muestran quedan vacías y, por tanto, tampoco reciben eventos.
 #[derive(Default)]
 pub struct ModulosPagina {
+    pub preferencias: [Caja; 4],
     pub filas: Vec<FilaModulo>,
     pub area_lista: Caja,
     pub max_scroll: usize,
@@ -188,6 +214,9 @@ pub struct ModulosPagina {
     pub aim_modos: [Caja; 3],
     /// Solo la pista es interactiva, igual que en los ajustes de CPS.
     pub aim_sliders: [Caja; 6],
+    pub jump_reset_sliders: [Caja; RANGOS_JUMP_RESET.len()],
+    pub jump_reset_accuracy: Caja,
+    pub visuales: Vec<Caja>,
     pub cps: Caja,
     pub cps_max: Caja,
     pub activacion_hold: Caja,
@@ -214,7 +243,7 @@ pub fn layout_modulos_pagina(
 ) -> ModulosPagina {
     if let Some(m) = seleccion
         .and_then(|i| MODULOS.get(i))
-        .filter(|m| m.categoria == categoria && m.id != "gui")
+        .filter(|m| m.categoria == categoria)
     {
         return layout_detalle(lp.contenido, m.id, cfg, ritmo, scroll);
     }
@@ -228,7 +257,10 @@ pub fn layout_modulos_pagina(
     }
     mp.area_lista = c;
     c.r -= 10;
-    let indices = indices_de(categoria);
+    let mut indices = indices_de(categoria);
+    if !cfg.visuales.fijados.is_empty() {
+        indices.sort_by_key(|&i| !cfg.visuales.fijados.contains(MODULOS[i].id));
+    }
     let columnas = if c.ancho() >= 440 { 2 } else { 1 };
     let alto =
         indices.len().div_ceil(columnas) as i32 * PASO_MODULO - (PASO_MODULO - ALTO_FILA_MODULO);
@@ -282,8 +314,50 @@ fn layout_detalle(c: Caja, id: &str, cfg: &Config, ritmo: bool, scroll: usize) -
     } else {
         Caja::nueva(c.l, r.b + 7, c.r, c.b)
     };
+    let opciones = crate::visuales::opciones(id);
+    let mut d = d;
+    if (!opciones.is_empty() || matches!(id, "auto_clicker" | "aim_assist" | "jump_reset"))
+        && d.alto() > 90
+    {
+        let acciones: &[usize] = match id {
+            "gui" => &[0, 3],
+            "mod_overlay" => &[0, 2, 3],
+            _ => &[0, 1, 2, 3],
+        };
+        let x = |i| d.l + i * (d.ancho() + 4) / acciones.len() as i32;
+        for (n, &accion) in acciones.iter().enumerate() {
+            mp.preferencias[accion] = Caja::nueva(x(n as i32), d.b - 32, x(n as i32 + 1) - 4, d.b);
+        }
+        d.b -= 41;
+    }
     mp.detalles = d;
-    let tabs = Caja::nueva(d.l, d.t, d.r, d.t + if dos { 36 } else { 30 });
+    if !opciones.is_empty() {
+        let area = Caja::nueva(d.l, d.t + if dos { 0 } else { 2 }, d.r, d.b);
+        let paso = (area.alto() / opciones.len() as i32).clamp(52, 64);
+        mp.area_lista = area;
+        mp.max_scroll = (paso * opciones.len() as i32 - area.alto()).max(0) as usize;
+        let top = area.t - scroll.min(mp.max_scroll) as i32;
+        let right = area.r - if mp.max_scroll > 0 { 14 } else { 2 };
+        mp.visuales = (0..opciones.len())
+            .map(|n| {
+                let y = top + n as i32 * paso;
+                Caja::nueva(area.l + 2, y, right, y + paso)
+            })
+            .collect();
+        return mp;
+    }
+    let tabs = Caja::nueva(
+        d.l,
+        d.t,
+        d.r,
+        d.t + if id == "jump_reset" {
+            0
+        } else if dos {
+            36
+        } else {
+            30
+        },
+    );
     let rango = cfg.auto_clicker_cps_modo == crate::config::CpsAutoClicker::Range;
     let cantidad = match id {
         "auto_clicker" => {
@@ -304,6 +378,7 @@ fn layout_detalle(c: Caja, id: &str, cfg: &Config, ritmo: bool, scroll: usize) -
                 .filter(|(i, _)| ajuste_aim_visible(cfg.aim_modo, *i))
                 .count() as i32
         }
+        "jump_reset" => RANGOS_JUMP_RESET.len() as i32,
         _ => {
             mp.area_lista = d;
             return mp;
@@ -336,6 +411,14 @@ fn layout_detalle(c: Caja, id: &str, cfg: &Config, ritmo: bool, scroll: usize) -
         for i in 0..cantidad {
             mp.aim_sliders[i as usize] = pista(i);
         }
+    } else if id == "jump_reset" {
+        mp.jump_reset_accuracy = Caja::nueva(izq, fila(1), right, fila(3));
+        mp.jump_reset_sliders = std::array::from_fn(|i| {
+            let mut p = pista(i as i32);
+            p.l += 8;
+            p.r -= 8;
+            p
+        });
     } else if ritmo {
         [mp.patron_regular, mp.patron_jitter] = dos_opciones(0);
         mp.randomize = opcion(1, 42);
@@ -424,9 +507,14 @@ pub fn hit_test_menu(
         if mp.volver.contiene(x, y) {
             return Some(Hover::Volver);
         }
-        if let Some(i) =
-            seleccion.filter(|&i| mp.interruptor.contiene(x, y) && MODULOS[i].disponible())
-        {
+        for (n, c) in mp.preferencias.iter().enumerate() {
+            if c.contiene(x, y) {
+                return Some(Hover::Preferencia(n));
+            }
+        }
+        if let Some(i) = seleccion.filter(|&i| {
+            mp.interruptor.contiene(x, y) && cfg.modulo_disponible(i) && MODULOS[i].id != "gui"
+        }) {
             return Some(Hover::InterruptorModulo(i));
         }
         for (i, caja) in mp.ritmo.iter().enumerate() {
@@ -449,6 +537,17 @@ pub fn hit_test_menu(
         // porción dibujada dentro de la lista puede recibir clics.
         if !mp.area_lista.contiene(x, y) {
             return None;
+        }
+        if let Some(modulo) = seleccion.and_then(|i| MODULOS.get(i)) {
+            for (i, (op, &fila)) in crate::visuales::opciones(modulo.id)
+                .iter()
+                .zip(&mp.visuales)
+                .enumerate()
+            {
+                if op.zona(fila).contiene(x, y) {
+                    return Some(Hover::Visual(i));
+                }
+            }
         }
         for (caja, hover) in [
             (mp.activacion_hold, Hover::AutoClickerHold),
@@ -478,10 +577,15 @@ pub fn hit_test_menu(
                 return Some(Hover::AimSlider(i));
             }
         }
+        for (i, pista) in mp.jump_reset_sliders.iter().enumerate() {
+            if pista.contiene(x, y) {
+                return Some(Hover::JumpResetSlider(i));
+            }
+        }
         for fila in &mp.filas {
             if fila.caja.contiene(x, y) {
                 let modulo = &MODULOS[fila.indice];
-                if modulo.disponible() && modulo.id != "gui" {
+                if cfg.modulo_disponible(fila.indice) && modulo.id != "gui" {
                     let interruptor = caja_interruptor(fila.caja);
                     let zona = Caja::nueva(
                         interruptor.l - 6,
@@ -829,6 +933,54 @@ mod tests {
                     "{w}×{h} {id} {modo:?} {ritmo}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn jump_reset_pendiente_muestra_controles_sin_interruptor() {
+        let indice = indice_por_id("jump_reset").unwrap();
+        let cfg = Config::default();
+        for (w, h) in [(320, 320), (640, 430), (1280, 720)] {
+            let lp = layout_panel(w, h);
+            let pagina = |scroll| {
+                layout_modulos_pagina(&lp, Categoria::Move, scroll, Some(indice), &cfg, false)
+            };
+            let mp = pagina(0);
+            let max = mp.max_scroll;
+            assert_eq!(max > 0, w == 320);
+            let mut visibles = [false; RANGOS_JUMP_RESET.len()];
+            for scroll in (0..=max)
+                .step_by(PASO_MODULO as usize)
+                .chain(std::iter::once(max))
+            {
+                let pagina = pagina(scroll);
+                for (i, pista) in pagina.jump_reset_sliders.iter().enumerate() {
+                    assert!(pista.ancho() >= 100 && pista.alto() >= 22);
+                    assert_eq!(pagina.jump_reset_accuracy.solapa(*pista), i == 1 || i == 2);
+                    let (x, y) = ((pista.l + pista.r) / 2, (pista.t + pista.b) / 2);
+                    let visible = pagina.area_lista.contiene(x, y);
+                    let hit = hit_test_menu(
+                        w,
+                        h,
+                        Categoria::Move,
+                        scroll,
+                        Some(indice),
+                        &cfg,
+                        false,
+                        x,
+                        y,
+                    );
+                    assert_eq!(hit == Some(Hover::JumpResetSlider(i)), visible);
+                    visibles[i] |= visible;
+                }
+            }
+            assert!(visibles.into_iter().all(|v| v));
+            let x = (mp.interruptor.l + mp.interruptor.r) / 2;
+            let y = (mp.interruptor.t + mp.interruptor.b) / 2;
+            assert!(!matches!(
+                hit_test_menu(w, h, Categoria::Move, 0, Some(indice), &cfg, false, x, y),
+                Some(Hover::InterruptorModulo(_))
+            ));
         }
     }
 

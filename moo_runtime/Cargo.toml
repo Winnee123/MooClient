@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 moo_core = { path = "../moo_core" }
+jni = { version = "0.21", default-features = false }
 
 [profile.release]
 opt-level = 2

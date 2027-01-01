@@ -1,6 +1,20 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=MOO_AGENT_JAR");
+    println!("cargo:rustc-check-cfg=cfg(moo_agent_bundle)");
+    if let Some(source) = env::var_os("MOO_AGENT_JAR") {
+        let source = PathBuf::from(source);
+        assert!(
+            source.is_file(),
+            "MOO_AGENT_JAR debe apuntar a un JAR existente"
+        );
+        println!("cargo:rerun-if-changed={}", source.display());
+        let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("moo-agent.jar");
+        std::fs::copy(source, &output).expect("No se pudo integrar el agente de MooClient");
+        println!("cargo:rustc-env=MOO_AGENT_BUNDLE={}", output.display());
+        println!("cargo:rustc-cfg=moo_agent_bundle");
+    }
     println!("cargo:rerun-if-changed=resources.rc");
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-env-changed=WINDRES");

@@ -21,6 +21,24 @@ impl Apertura {
             }
         }
     }
+
+    pub fn abrir_perfil_lunar(&mut self, profile_id: &str) -> Result<(), String> {
+        let link = enlace_perfil_lunar(profile_id)?;
+        webbrowser::open(&link)
+            .map_err(|error| format!("No se pudo abrir el perfil de Lunar: {error}"))?;
+        self.intentada = true;
+        Ok(())
+    }
+}
+
+fn enlace_perfil_lunar(profile_id: &str) -> Result<String, String> {
+    if profile_id.is_empty() || profile_id.len() > 128 || profile_id.chars().any(char::is_control) {
+        return Err("El identificador del perfil de Lunar no es válido.".to_owned());
+    }
+    let mut link = url::Url::parse("lunarclient://launch")
+        .map_err(|error| format!("No se pudo preparar el enlace de Lunar: {error}"))?;
+    link.query_pairs_mut().append_pair("profile", profile_id);
+    Ok(link.to_string())
 }
 
 pub(crate) fn es_ventana_del_juego(titulo: &str) -> bool {
@@ -138,5 +156,14 @@ mod tests {
         apertura.actualizar(false);
         apertura.actualizar(true);
         assert!(apertura.intentada);
+    }
+
+    #[test]
+    fn prepara_enlace_del_perfil_sin_tratarlo_como_comando() {
+        assert_eq!(
+            enlace_perfil_lunar("perfil 1&2").unwrap(),
+            "lunarclient://launch?profile=perfil+1%262"
+        );
+        assert!(enlace_perfil_lunar("\n").is_err());
     }
 }

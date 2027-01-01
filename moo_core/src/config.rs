@@ -14,6 +14,7 @@ pub const AIM_VELOCIDAD_MIN: u32 = 1; // decimas de grado por tick
 pub const AIM_VELOCIDAD_MAX: u32 = 100;
 pub const AIM_REACCION_MAX: u32 = 300; // milisegundos
 pub const AIM_VARIACION_MAX: u32 = 50; // porcentaje
+pub const JUMP_RESET_ESPERA_MAX: u32 = 2000; // milisegundos
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ActivacionAutoClicker {
@@ -116,6 +117,7 @@ pub fn nombre_tecla_auto_clicker(vk: u32) -> String {
         0x70..=0x7b => format!("f{}", vk - 0x6f),
         0x41..=0x5a | 0x30..=0x39 => (vk as u8 as char).to_ascii_lowercase().to_string(),
         0x20 => "space".into(),
+        0x08 => "backspace".into(),
         0x09 => "tab".into(),
         0x11 | 0xa2 | 0xa3 => "ctrl".into(),
         0x12 | 0xa4 | 0xa5 => "alt".into(),
@@ -202,6 +204,7 @@ impl Posicion {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    pub(crate) visuales: crate::visuales::Ajustes,
     pub watermark: bool,
     pub arraylist: bool,
     pub keystrokes: bool,
@@ -225,6 +228,11 @@ pub struct Config {
     pub aim_normal: AjustesAim,
     pub aim_silent: AjustesAim,
     pub aim_human: AjustesAim,
+    pub jump_reset_chance_pct: u32,
+    pub jump_reset_accuracy_min_pct: u32,
+    pub jump_reset_accuracy_max_pct: u32,
+    pub jump_reset_delay_ms: u32,
+    pub jump_reset_max_wait_ms: u32,
 }
 
 impl Default for Config {
@@ -239,6 +247,7 @@ impl Default for Config {
             pos_keystrokes: Posicion::AUTO,
             pos_debug: Posicion::AUTO,
             pos_notifications: Posicion::AUTO,
+            visuales: Default::default(),
             modulos: vec![false; MODULOS.len()],
             auto_clicker_activacion: ActivacionAutoClicker::Hold,
             auto_clicker_cps_modo: CpsAutoClicker::Fixed,
@@ -253,6 +262,11 @@ impl Default for Config {
             aim_normal: AjustesAim::NORMAL,
             aim_silent: AjustesAim::SILENT,
             aim_human: AjustesAim::HUMAN,
+            jump_reset_chance_pct: 100,
+            jump_reset_accuracy_min_pct: 100,
+            jump_reset_accuracy_max_pct: 100,
+            jump_reset_delay_ms: 0,
+            jump_reset_max_wait_ms: 180,
         }
     }
 }
@@ -294,6 +308,7 @@ fn leer_entero(texto: &str, clave: &str) -> Option<i32> {
 impl Config {
     pub fn parsear(texto: &str) -> Self {
         let mut cfg = Self::default();
+        cfg.visuales.cargar(texto, |key| leer_entero(texto, key));
         if let Some(v) = leer_bool(texto, "watermark") {
             cfg.watermark = v;
         }
@@ -385,12 +400,42 @@ impl Config {
             }
             ajustes.limitar();
         }
+        for (clave, campo) in [
+            ("jump_reset_chance_pct", &mut cfg.jump_reset_chance_pct),
+            (
+                "jump_reset_accuracy_min_pct",
+                &mut cfg.jump_reset_accuracy_min_pct,
+            ),
+            (
+                "jump_reset_accuracy_max_pct",
+                &mut cfg.jump_reset_accuracy_max_pct,
+            ),
+        ] {
+            if let Some(v) = leer_entero(texto, clave) {
+                *campo = v.clamp(0, 100) as u32;
+            }
+        }
+        cfg.jump_reset_accuracy_min_pct = cfg
+            .jump_reset_accuracy_min_pct
+            .min(cfg.jump_reset_accuracy_max_pct);
+        if let Some(v) = leer_entero(texto, "jump_reset_delay_ms") {
+            cfg.jump_reset_delay_ms = v.clamp(0, JUMP_RESET_ESPERA_MAX as i32) as u32;
+        }
+        if let Some(v) = leer_entero(texto, "jump_reset_max_wait_ms") {
+            cfg.jump_reset_max_wait_ms = v.clamp(0, JUMP_RESET_ESPERA_MAX as i32) as u32;
+        }
+        cfg.jump_reset_delay_ms = cfg.jump_reset_delay_ms.min(cfg.jump_reset_max_wait_ms);
         for (i, modulo) in MODULOS.iter().enumerate() {
             let clave = format!("mod_{}", modulo.id);
             if let Some(v) = leer_bool(texto, &clave) {
                 if let Some(campo) = cfg.modulos.get_mut(i) {
                     *campo = v;
                 }
+            }
+        }
+        if cfg.aim_modo == ModoAim::Silent {
+            if let Some(i) = crate::modules::indice_por_id("aim_assist") {
+                cfg.modulos[i] = false;
             }
         }
         if leer_bool(texto, "arraylist").is_none() {
@@ -406,6 +451,7 @@ impl Config {
 
     pub fn a_json(&self) -> String {
         let mut salida = String::from("{\n");
+        self.visuales.escribir(&mut salida);
         salida.push_str(&format!("  \"watermark\": {},\n", self.watermark));
         salida.push_str(&format!("  \"arraylist\": {},\n", self.arraylist));
         salida.push_str(&format!("  \"keystrokes\": {},\n", self.keystrokes));
@@ -480,6 +526,20 @@ impl Config {
                 salida.push_str(&format!("  \"{prefijo}_{sufijo}\": {valor},\n"));
             }
         }
+        let chance = self.jump_reset_chance_pct.min(100);
+        let accuracy_max = self.jump_reset_accuracy_max_pct.min(100);
+        let accuracy_min = self.jump_reset_accuracy_min_pct.min(accuracy_max);
+        salida.push_str(&format!("  \"jump_reset_chance_pct\": {chance},\n"));
+        salida.push_str(&format!(
+            "  \"jump_reset_accuracy_min_pct\": {accuracy_min},\n"
+        ));
+        salida.push_str(&format!(
+            "  \"jump_reset_accuracy_max_pct\": {accuracy_max},\n"
+        ));
+        let espera = self.jump_reset_max_wait_ms.min(JUMP_RESET_ESPERA_MAX);
+        let retraso = self.jump_reset_delay_ms.min(espera);
+        salida.push_str(&format!("  \"jump_reset_delay_ms\": {retraso},\n"));
+        salida.push_str(&format!("  \"jump_reset_max_wait_ms\": {espera},\n"));
         for (i, modulo) in MODULOS.iter().enumerate() {
             let activo = if modulo.id == "mod_overlay" {
                 self.arraylist
@@ -491,6 +551,41 @@ impl Config {
         }
         salida.push_str("}\n");
         salida
+    }
+
+    /// Mantiene el estado del módulo, su posición y sus favoritos.
+    pub fn restablecer_modulo(&mut self, id: &str) {
+        self.visuales.restablecer(id);
+        let base = Self::default();
+        match id {
+            "gui" => self.keystrokes = base.keystrokes,
+            "mod_overlay" => self.watermark = base.watermark,
+            "auto_clicker" => {
+                self.auto_clicker_activacion = base.auto_clicker_activacion;
+                self.auto_clicker_cps_modo = base.auto_clicker_cps_modo;
+                self.auto_clicker_patron = base.auto_clicker_patron;
+                self.auto_clicker_randomize = base.auto_clicker_randomize;
+                self.auto_clicker_simular_agotamiento = base.auto_clicker_simular_agotamiento;
+                self.auto_clicker_cps = base.auto_clicker_cps;
+                self.auto_clicker_min_cps = base.auto_clicker_min_cps;
+                self.auto_clicker_max_cps = base.auto_clicker_max_cps;
+                self.auto_clicker_key = base.auto_clicker_key;
+            }
+            "aim_assist" => {
+                self.aim_modo = base.aim_modo;
+                self.aim_normal = base.aim_normal;
+                self.aim_silent = base.aim_silent;
+                self.aim_human = base.aim_human;
+            }
+            "jump_reset" => {
+                self.jump_reset_chance_pct = base.jump_reset_chance_pct;
+                self.jump_reset_accuracy_min_pct = base.jump_reset_accuracy_min_pct;
+                self.jump_reset_accuracy_max_pct = base.jump_reset_accuracy_max_pct;
+                self.jump_reset_delay_ms = base.jump_reset_delay_ms;
+                self.jump_reset_max_wait_ms = base.jump_reset_max_wait_ms;
+            }
+            _ => {}
+        }
     }
 
     pub fn ajustes_aim(&self, modo: ModoAim) -> &AjustesAim {
@@ -533,7 +628,16 @@ impl Config {
         if modulo.id == "mod_overlay" {
             return self.arraylist;
         }
-        modulo.disponible() && self.modulos.get(indice).copied().unwrap_or(false)
+        self.modulo_disponible(indice) && self.modulos.get(indice).copied().unwrap_or(false)
+    }
+
+    pub fn modulo_disponible(&self, indice: usize) -> bool {
+        MODULOS.get(indice).is_some_and(|modulo| {
+            modulo.disponible()
+                && (modulo.id != "aim_assist"
+                    || self.aim_modo != ModoAim::Silent
+                    || crate::modules::silent_disponible())
+        })
     }
 
     pub fn activo(&self, id: &str) -> bool {
@@ -548,7 +652,7 @@ impl Config {
             self.alternar_hud(1);
             return self.arraylist;
         }
-        if !modulo.disponible() || modulo.id == "gui" {
+        if !self.modulo_disponible(indice) || modulo.id == "gui" {
             return false;
         }
         if let Some(activo) = self.modulos.get_mut(indice) {
@@ -598,7 +702,7 @@ mod tests {
         let cfg = Config::default();
         assert!(cfg.watermark && cfg.arraylist && cfg.keystrokes);
         assert_eq!(cfg.acento, ACENTO_POR_DEFECTO);
-        assert_eq!(cfg.modulos.len(), 67);
+        assert_eq!(cfg.modulos.len(), MODULOS.len());
         assert!(cfg.modulos.iter().all(|activo| !*activo));
         assert_eq!(Config::parsear("{}"), cfg);
         assert_eq!(Config::parsear("texto inválido"), cfg);
@@ -616,7 +720,8 @@ mod tests {
             pos_keystrokes: Posicion { x: 30, y: 500 },
             pos_debug: Posicion { x: 20, y: 120 },
             pos_notifications: Posicion::AUTO,
-            modulos: vec![false; 67],
+            visuales: Default::default(),
+            modulos: vec![false; MODULOS.len()],
             auto_clicker_activacion: ActivacionAutoClicker::Toggle,
             auto_clicker_cps_modo: CpsAutoClicker::Range,
             auto_clicker_patron: PatronClic::Jitter,
@@ -640,6 +745,11 @@ mod tests {
                 variacion_pct: 26,
                 ..AjustesAim::HUMAN
             },
+            jump_reset_chance_pct: 80,
+            jump_reset_accuracy_min_pct: 45,
+            jump_reset_accuracy_max_pct: 95,
+            jump_reset_delay_ms: 40,
+            jump_reset_max_wait_ms: 250,
         };
         cfg.alternar_modulo(2);
         cfg.alternar_modulo(30);
@@ -664,6 +774,11 @@ mod tests {
         assert!(json.contains("\"aim_silent_fov\": 17"));
         assert!(json.contains("\"aim_human_reaccion\": 145"));
         assert!(json.contains("\"aim_human_variacion\": 26"));
+        assert!(json.contains("\"jump_reset_chance_pct\": 80"));
+        assert!(json.contains("\"jump_reset_accuracy_min_pct\": 45"));
+        assert!(json.contains("\"jump_reset_accuracy_max_pct\": 95"));
+        assert!(json.contains("\"jump_reset_delay_ms\": 40"));
+        assert!(json.contains("\"jump_reset_max_wait_ms\": 250"));
         assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
         // Un JSON viejo sin los campos nuevos mantiene los valores por defecto.
         let viejo = "{\"watermark\": true, \"arraylist\": false, \"keystrokes\": false}";
@@ -681,6 +796,55 @@ mod tests {
         assert_eq!(parcial.aim_normal, AjustesAim::NORMAL);
         assert_eq!(parcial.aim_silent, AjustesAim::SILENT);
         assert_eq!(parcial.aim_human, AjustesAim::HUMAN);
+        assert_eq!(parcial.jump_reset_chance_pct, 100);
+        assert_eq!(parcial.jump_reset_accuracy_min_pct, 100);
+        assert_eq!(parcial.jump_reset_accuracy_max_pct, 100);
+        assert_eq!(parcial.jump_reset_delay_ms, 0);
+        assert_eq!(parcial.jump_reset_max_wait_ms, 180);
+    }
+
+    #[test]
+    fn jump_reset_limita_porcentajes_al_leer_y_guardar() {
+        let cfg = Config::parsear(
+            r#"{"jump_reset_chance_pct":-1,"jump_reset_accuracy_min_pct":120,"jump_reset_accuracy_max_pct":65}"#,
+        );
+        assert_eq!(cfg.jump_reset_chance_pct, 0);
+        assert_eq!(cfg.jump_reset_accuracy_min_pct, 65);
+        assert_eq!(cfg.jump_reset_accuracy_max_pct, 65);
+
+        let cfg = Config {
+            jump_reset_chance_pct: 115,
+            jump_reset_accuracy_min_pct: 80,
+            jump_reset_accuracy_max_pct: 30,
+            ..Config::default()
+        };
+        let json: serde_json::Value = serde_json::from_str(&cfg.a_json()).unwrap();
+        assert_eq!(json["jump_reset_chance_pct"], 100);
+        assert_eq!(json["jump_reset_accuracy_min_pct"], 30);
+        assert_eq!(json["jump_reset_accuracy_max_pct"], 30);
+    }
+
+    #[test]
+    fn jump_reset_limita_valores_y_permanece_pendiente() {
+        let cfg = Config::parsear(
+            r#"{"jump_reset_delay_ms":2100,"jump_reset_max_wait_ms":90,"mod_jump_reset":true}"#,
+        );
+        assert_eq!(cfg.jump_reset_delay_ms, 90);
+        assert_eq!(cfg.jump_reset_max_wait_ms, 90);
+        let indice = crate::modules::indice_por_id("jump_reset").unwrap();
+        assert!(!cfg.modulo_activo(indice));
+        let mut cfg = cfg;
+        assert!(!cfg.alternar_modulo(indice));
+        assert!(!cfg.modulo_activo(indice));
+        assert_eq!(Config::parsear(&cfg.a_json()), cfg);
+    }
+
+    #[test]
+    fn config_silent_no_conserva_aim_activado() {
+        let cfg = Config::parsear(r#"{"aim_modo":"silent","mod_aim_assist":true}"#);
+        let indice = crate::modules::indice_por_id("aim_assist").unwrap();
+        assert!(!cfg.modulos[indice]);
+        assert!(cfg.a_json().contains("\"mod_aim_assist\": false"));
     }
 
     #[test]
@@ -696,6 +860,7 @@ mod tests {
         assert!(!tecla_auto_clicker_valida(0x01));
         assert!(!tecla_auto_clicker_valida(0xa1));
         assert_eq!(nombre_tecla_auto_clicker(0x75), "f6");
+        assert_eq!(nombre_tecla_auto_clicker(0x08), "backspace");
         assert_eq!(nombre_tecla_auto_clicker(0x47), "g");
     }
 

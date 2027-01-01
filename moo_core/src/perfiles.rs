@@ -73,7 +73,7 @@ fn aplicar(datos: &[u8], cfg: &mut Config) -> Result<usize, String> {
     }
     for (i, modulo) in MODULOS.iter().enumerate() {
         // GUI es la acción de abrir el panel, no una preferencia persistente.
-        if modulo.motor() == Motor::Pendiente || modulo.id == "gui" {
+        if modulo.motor() != Motor::Local || modulo.id == "gui" {
             continue;
         }
         // Los nombres visibles del ClickGUI van en minúsculas, pero los
@@ -88,20 +88,24 @@ fn aplicar(datos: &[u8], cfg: &mut Config) -> Result<usize, String> {
         let activo = encendido(modulo.nombre, ajustes)?;
         match modulo.id {
             "mod_overlay" => nuevo.arraylist = activo,
-            "debug" => {
-                nuevo.modulos[i] = match ajustes.get("clicks") {
-                    Some(v) => v.as_bool().ok_or("invalid click visibility")?,
-                    None => activo,
+            "debug" | "notifications" => {
+                let visible = if modulo.id == "debug" {
+                    match ajustes.get("clicks") {
+                        Some(v) => v.as_bool().ok_or("invalid click visibility")?,
+                        None => activo,
+                    }
+                } else {
+                    match ajustes.get("hide_ingame") {
+                        Some(v) => !v.as_bool().ok_or("invalid notification visibility")?,
+                        None => activo,
+                    }
                 };
-            }
-            "notifications" => {
-                nuevo.modulos[i] = match ajustes.get("hide_ingame") {
-                    Some(v) => !v.as_bool().ok_or("invalid notification visibility")?,
-                    None => activo,
-                };
+                // Solo los perfiles antiguos sin __on pueden activar el módulo por visibilidad.
+                nuevo.modulos[i] = visible && (activo || ajustes.get("__on").is_none());
             }
             "auto_clicker" => {
-                nuevo.modulos[i] = activo;
+                // Un perfil puede ajustar la frecuencia, nunca iniciar una pulsación.
+                nuevo.modulos[i] &= activo;
                 if let Some(v) = ajustes.get("target_cps") {
                     let cps = v.as_f64().ok_or("invalid cps value")?;
                     nuevo.auto_clicker_cps =
@@ -159,11 +163,7 @@ mod tests {
         esperado.watermark = false;
         esperado.arraylist = false;
         esperado.auto_clicker_cps = 16;
-        esperado.modulos[indice_por_id("item_esp").unwrap()] = true;
-        esperado.modulos[sprint] = false;
-        for id in ["notifications", "auto_clicker"] {
-            esperado.modulos[indice_por_id(id).unwrap()] = true;
-        }
+        esperado.modulos[indice_por_id("notifications").unwrap()] = true;
         let datos = br#"{
             "Mod Overlay": {},
             "Watermark": {"__on":false},
@@ -175,9 +175,10 @@ mod tests {
             "Fake Lag": {"__on":true},
             "Desconocido": {"__on":true}
         }"#;
-        assert_eq!(aplicar(datos, &mut cfg), Ok(6));
+        assert_eq!(aplicar(datos, &mut cfg), Ok(4));
         assert_eq!(cfg, esperado);
-        assert!(cfg.activo("item_esp"));
+        assert!(!cfg.auto_clicker_activo());
+        assert!(!cfg.activo("item_esp"));
         assert!(!cfg.activo("sprint"));
     }
 
@@ -201,6 +202,34 @@ mod tests {
     }
 
     #[test]
+    fn la_visibilidad_respeta_el_interruptor_y_los_perfiles_antiguos() {
+        let mut cfg = Config::default();
+        for (texto, esperado) in [
+            (
+                r#"{"Debug":{"clicks":true},"Notifications":{"hide_ingame":false}}"#,
+                true,
+            ),
+            (
+                r#"{"Debug":{"__on":false,"clicks":true},"Notifications":{"__on":false,"hide_ingame":false}}"#,
+                false,
+            ),
+            (
+                r#"{"Debug":{"__on":true},"Notifications":{"__on":true}}"#,
+                true,
+            ),
+            (
+                r#"{"Debug":{"__on":true,"clicks":false},"Notifications":{"__on":true,"hide_ingame":true}}"#,
+                false,
+            ),
+            (r#"{"Debug":{},"Notifications":{}}"#, false),
+        ] {
+            assert_eq!(aplicar(texto.as_bytes(), &mut cfg), Ok(2));
+            assert_eq!(cfg.activo("debug"), esperado, "{texto}");
+            assert_eq!(cfg.activo("notifications"), esperado, "{texto}");
+        }
+    }
+
+    #[test]
     fn un_perfil_invalido_nunca_se_aplica_parcialmente() {
         let inicial = Config::default();
         let mut cfg = inicial.clone();
@@ -211,8 +240,10 @@ mod tests {
             r#"{"Desconocido":{}}"#,
             r#"{"Watermark":{},"Auto Clicker":{"target_cps":"7"}}"#,
             r#"{"Watermark":{},"Notifications":{"hide_ingame":null}}"#,
+            r#"{"Watermark":{},"Notifications":{"__on":false,"hide_ingame":null}}"#,
             r#"{"Watermark":{},"Debug":{"__on":42}}"#,
             r#"{"Watermark":{},"Debug":{"clicks":null}}"#,
+            r#"{"Watermark":{},"Debug":{"__on":false,"clicks":null}}"#,
             r#"{"Auto Clicker":{"__on":true},"Debug":[]}"#,
         ] {
             assert!(aplicar(texto.as_bytes(), &mut cfg).is_err(), "{texto}");

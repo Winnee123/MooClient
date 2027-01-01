@@ -11,7 +11,7 @@ use crate::{
     modules::Categoria,
     panel::{
         ajuste_aim_visible, aplicar_slider, hit_test_menu, layout_hud_pagina,
-        layout_modulos_pagina, layout_panel, Hover, PASO_MODULO, RANGOS_AIM,
+        layout_modulos_pagina, layout_panel, Hover, PASO_MODULO, RANGOS_AIM, RANGOS_JUMP_RESET,
     },
 };
 
@@ -27,6 +27,8 @@ pub struct ArrastreHud {
 const SLIDER_CPS: u8 = 3;
 const SLIDER_CPS_MAX: u8 = 4;
 const SLIDER_AIM_BASE: u8 = 5;
+const SLIDER_JUMP_RESET_BASE: u8 = SLIDER_AIM_BASE + RANGOS_AIM.len() as u8;
+const SLIDER_VISUAL_BASE: u8 = SLIDER_JUMP_RESET_BASE + RANGOS_JUMP_RESET.len() as u8;
 const DURACION_ARO: Duration = Duration::from_millis(200);
 
 pub struct Estado {
@@ -46,6 +48,7 @@ pub struct Estado {
     pub scroll_lista: usize,
     pub arrastre: Option<ArrastreHud>,
     pub slider: Option<u8>,
+    pub edicion: Option<crate::visuales::Edicion>,
     pub capturando_tecla_auto_clicker: bool,
     pub visible: bool,
     pub geometria: (i32, i32, i32, i32),
@@ -71,6 +74,7 @@ impl Estado {
             scroll_lista: 0,
             arrastre: None,
             slider: None,
+            edicion: None,
             capturando_tecla_auto_clicker: false,
             visible: false,
             geometria: (0, 0, 0, 0),
@@ -124,6 +128,7 @@ pub struct EfectoClic {
 /// Deja el menú abierto y termina cualquier interacción pendiente.
 /// Devuelve true si los cambios todavía necesitan guardarse.
 pub fn volver_al_panel(st: &mut Estado) -> bool {
+    st.edicion = None;
     st.editando_hud = false;
     st.cancelar_captura_auto_clicker();
     st.hover = None;
@@ -134,6 +139,7 @@ pub fn volver_al_panel(st: &mut Estado) -> bool {
 /// Regresa a la lista desde los ajustes y recupera su posición de desplazamiento.
 /// Devuelve false si la lista ya estaba visible.
 pub fn volver_a_lista(st: &mut Estado) -> bool {
+    st.edicion = None;
     if st.modulo_seleccionado.take().is_none() {
         return false;
     }
@@ -182,6 +188,16 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
     // El panel tiene prioridad en su área. En el editor queda oculta
     // toda la interfaz salvo los elementos del HUD.
     if st.editando_hud || !lp.panel.contiene(x, y) {
+        if st.editando_hud {
+            if let Some(indice) = crate::hud::modulo_bajo_cursor(w, h, &st.config, x, y) {
+                if st.config.modulo_activo(indice) {
+                    st.config.alternar_modulo(indice);
+                    st.hover = Some(Hover::InterruptorModulo(indice));
+                    efecto.guardar = true;
+                    return efecto;
+                }
+            }
+        }
         if let Some(elemento) = hud_bajo_cursor(w, h, &st.config, x, y).filter(|&e| {
             st.editando_hud || !lp.panel.solapa(caja_elemento_hud(e, w, h, &st.config))
         }) {
@@ -224,6 +240,34 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
     st.hover = resultado;
     st.hover_hud = None;
     match resultado {
+        Some(Hover::Preferencia(accion)) => {
+            let Some(indice) = st.modulo_seleccionado else {
+                return efecto;
+            };
+            let id = crate::modules::MODULOS[indice].id;
+            let v = &mut st.config.visuales;
+            let conjunto = match accion {
+                0 => {
+                    st.scroll_lista = 0;
+                    &mut v.fijados
+                }
+                1 => &mut v.sin_lista,
+                2 => &mut v.sin_aviso,
+                3 => {
+                    st.config.restablecer_modulo(id);
+                    st.scroll = 0;
+                    st.ritmo = false;
+                    st.slider = None;
+                    efecto.guardar = true;
+                    return efecto;
+                }
+                _ => return efecto,
+            };
+            if !conjunto.remove(id) {
+                conjunto.insert(id);
+            }
+            efecto.guardar = true;
+        }
         Some(Hover::Cerrar) => {
             efecto.guardar = soltar(st);
             efecto.cerrar_menu = cambiar_menu(st, Some(false)).is_some();
@@ -335,6 +379,14 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
             };
             efecto.guardar = st.config.aim_modo != modo;
             st.config.aim_modo = modo;
+            if modo == ModoAim::Silent && !crate::modules::silent_disponible() {
+                if let Some(aim) = crate::modules::indice_por_id("aim_assist") {
+                    if st.config.modulos[aim] {
+                        st.config.modulos[aim] = false;
+                        efecto.guardar = true;
+                    }
+                }
+            }
             st.scroll = 0;
         }
         Some(Hover::AimSlider(i)) if ajuste_aim_visible(st.config.aim_modo, i) => {
@@ -342,6 +394,47 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
             actualizar_slider(st, SLIDER_AIM_BASE + i as u8, &lp, x);
         }
         Some(Hover::AimSlider(_)) => {}
+        Some(Hover::JumpResetSlider(i)) if i < RANGOS_JUMP_RESET.len() => {
+            st.slider = Some(SLIDER_JUMP_RESET_BASE + i as u8);
+            actualizar_slider(st, SLIDER_JUMP_RESET_BASE + i as u8, &lp, x);
+        }
+        Some(Hover::JumpResetSlider(_)) => {}
+        Some(Hover::Visual(i)) => {
+            let Some(indice) = st.modulo_seleccionado else {
+                return efecto;
+            };
+            let id = crate::modules::MODULOS[indice].id;
+            let Some(&op) = crate::visuales::opciones(id).get(i) else {
+                return efecto;
+            };
+            let canal = SLIDER_VISUAL_BASE + i as u8;
+            use crate::visuales::{Control, Edicion};
+            let custom = matches!(op.tipo, Control::Color) && {
+                let pagina = layout_modulos_pagina(
+                    &lp,
+                    st.pestana,
+                    st.scroll,
+                    Some(indice),
+                    &st.config,
+                    false,
+                );
+                op.valor_x(pagina.visuales[i], x) == PALETA.len() as u32
+            };
+            if custom || matches!(op.tipo, Control::Texto(..)) {
+                st.edicion = Some(Edicion::nueva(
+                    id,
+                    i,
+                    op,
+                    &st.config.visuales,
+                    st.config.acento.colorref(),
+                ));
+            } else if matches!(op.tipo, Control::Barra(..)) {
+                st.slider = Some(canal);
+                actualizar_slider(st, canal, &lp, x);
+            } else {
+                efecto.guardar = actualizar_slider(st, canal, &lp, x);
+            }
+        }
         Some(Hover::Modulo(indice)) => {
             let modulo = &crate::modules::MODULOS[indice];
             if modulo.id == "gui" {
@@ -353,9 +446,13 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
                 st.ritmo = false;
                 return efecto;
             }
+            if st.config.modulo_disponible(indice) {
+                // La zona del interruptor ya se procesó por separado en el hit test.
+                clic_derecho(st, w, h, x, y);
+            }
         }
         Some(Hover::InterruptorModulo(indice)) => {
-            if crate::modules::MODULOS[indice].disponible() {
+            if st.config.modulo_disponible(indice) {
                 st.config.alternar_modulo(indice);
                 efecto.guardar = true;
             }
@@ -386,9 +483,6 @@ pub fn clic_derecho(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> bool {
         _ => return false,
     };
     let id = crate::modules::MODULOS[indice].id;
-    if id == "gui" {
-        return false;
-    }
     st.cursor = (x, y);
     st.capturando_tecla_auto_clicker = false;
     st.slider = None;
@@ -405,6 +499,83 @@ pub fn clic_derecho(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> bool {
 }
 
 fn actualizar_slider(st: &mut Estado, canal: u8, lp: &crate::panel::PanelLayout, x: i32) -> bool {
+    if canal >= SLIDER_VISUAL_BASE {
+        let i = (canal - SLIDER_VISUAL_BASE) as usize;
+        let Some(indice) = st.modulo_seleccionado else {
+            return false;
+        };
+        let id = crate::modules::MODULOS[indice].id;
+        let Some(&op) = crate::visuales::opciones(id).get(i) else {
+            return false;
+        };
+        let mp = layout_modulos_pagina(lp, st.pestana, st.scroll, Some(indice), &st.config, false);
+        let Some(&fila) = mp.visuales.get(i) else {
+            return false;
+        };
+        if matches!(op.clave, "watermark" | "keystrokes") {
+            st.config
+                .alternar_hud(if op.clave == "watermark" { 0 } else { 2 });
+            return true;
+        }
+        let valor = if matches!(op.tipo, crate::visuales::Control::Switch) {
+            u32::from(!st.config.visuales.on(id, op.clave))
+        } else {
+            op.valor_x(fila, x)
+        };
+        return st.config.visuales.set(id, op, valor);
+    }
+    if canal >= SLIDER_JUMP_RESET_BASE {
+        let indice = (canal - SLIDER_JUMP_RESET_BASE) as usize;
+        let Some(&(minimo, maximo)) = RANGOS_JUMP_RESET.get(indice) else {
+            return false;
+        };
+        let Some(seleccion) = st.modulo_seleccionado else {
+            return false;
+        };
+        if crate::modules::MODULOS[seleccion].id != "jump_reset" {
+            return false;
+        }
+        let mp = layout_modulos_pagina(
+            lp,
+            Categoria::Move,
+            st.scroll,
+            st.modulo_seleccionado,
+            &st.config,
+            st.ritmo,
+        );
+        let pista = mp.jump_reset_sliders[indice];
+        if pista.ancho() <= 0 {
+            return false;
+        }
+        let ancho = pista.ancho() as u32;
+        let dx = (x - pista.l).clamp(0, pista.ancho()) as u32;
+        let valor = minimo + (dx * (maximo - minimo) + ancho / 2) / ancho;
+        let cfg = &mut st.config;
+        let (campo, nuevo) = match indice {
+            0 => (&mut cfg.jump_reset_chance_pct, valor),
+            // Al cruzar los extremos de Accuracy, el otro sigue al que se arrastra.
+            1 => {
+                cfg.jump_reset_accuracy_max_pct = cfg.jump_reset_accuracy_max_pct.max(valor);
+                (&mut cfg.jump_reset_accuracy_min_pct, valor)
+            }
+            2 => {
+                cfg.jump_reset_accuracy_min_pct = cfg.jump_reset_accuracy_min_pct.min(valor);
+                (&mut cfg.jump_reset_accuracy_max_pct, valor)
+            }
+            3 => (
+                &mut cfg.jump_reset_delay_ms,
+                valor.min(cfg.jump_reset_max_wait_ms),
+            ),
+            4 => {
+                cfg.jump_reset_delay_ms = cfg.jump_reset_delay_ms.min(valor);
+                (&mut cfg.jump_reset_max_wait_ms, valor)
+            }
+            _ => return false,
+        };
+        let antes = *campo;
+        *campo = nuevo;
+        return antes != nuevo;
+    }
     if canal >= SLIDER_AIM_BASE {
         let indice = (canal - SLIDER_AIM_BASE) as usize;
         let Some(&(minimo, maximo)) = RANGOS_AIM.get(indice) else {
@@ -603,6 +774,124 @@ mod tests {
         st
     }
 
+    #[test]
+    fn clic_derecho_cubre_los_40_modulos_y_no_ofrece_ajustes_ficticios() {
+        use crate::{bridge::Features, modules, visuales, HudProtocol};
+        use std::collections::HashSet;
+
+        struct Restablecer;
+        impl Drop for Restablecer {
+            fn drop(&mut self) {
+                modules::actualizar_puente(None);
+            }
+        }
+        let _restablecer = Restablecer;
+        // Private 1.8.9 world with all supported adapters. The historical
+        // No Hurt Cam bit is reserved and is never offered by this agent.
+        modules::actualizar_puente(Some(Features {
+            silent: true,
+            sprint: true,
+            no_jump_delay: true,
+            hud: HudProtocol::Detailed,
+            modules: Some(!modules::extension("no_hurt_cam")),
+            ..Default::default()
+        }));
+        for (w, h) in [(320, 320), (854, 480)] {
+            let mut st = estado_con_menu(w, h);
+            let lp = layout_panel(w, h);
+            let mut vistos = HashSet::new();
+            let mut disponibles = [0usize; Categoria::TODAS.len()];
+            for tab in Categoria::TODAS.into_iter().skip(1) {
+                let boton = lp.pestanas[tab.indice()];
+                clic_abajo(&mut st, w, h, boton.l + 4, boton.t + 4);
+                assert_eq!(st.pestana, tab);
+                loop {
+                    let scroll = st.scroll;
+                    let lista = layout_modulos_pagina(&lp, tab, scroll, None, &st.config, false);
+                    for fila in &lista.filas {
+                        let i = fila.indice;
+                        let m = &modules::MODULOS[i];
+                        let id = m.id;
+                        let (x, y) = (fila.caja.l + 10, (fila.caja.t + fila.caja.b) / 2);
+                        if !lista.area_lista.contiene(x, y) || !vistos.insert(i) {
+                            continue;
+                        }
+                        let activo = st.config.modulo_activo(i);
+                        assert!(clic_derecho(&mut st, w, h, x, y), "{id} {w}x{h}");
+                        assert_eq!(st.modulo_seleccionado, Some(i), "{id}");
+                        assert_eq!(st.config.modulo_activo(i), activo, "{id}");
+                        let detalle =
+                            layout_modulos_pagina(&lp, tab, 0, Some(i), &st.config, false);
+                        let hit = |c: crate::grafico::Caja| {
+                            hit_test_menu(
+                                w,
+                                h,
+                                tab,
+                                0,
+                                Some(i),
+                                &st.config,
+                                false,
+                                (c.l + c.r) / 2,
+                                (c.t + c.b) / 2,
+                            )
+                        };
+                        let ops = visuales::opciones(id);
+                        assert_eq!(detalle.visuales.len(), ops.len(), "{id}");
+                        if st.config.modulo_disponible(i) {
+                            disponibles[tab.indice()] += 1;
+                            for (n, &c) in detalle.preferencias.iter().enumerate() {
+                                if (n == 1 && matches!(id, "gui" | "mod_overlay"))
+                                    || (n == 2 && id == "gui")
+                                {
+                                    assert_eq!(c.ancho(), 0);
+                                } else {
+                                    assert!(c.ancho() > 0 && c.t >= detalle.area_lista.b);
+                                    assert_eq!(
+                                        hit(c),
+                                        Some(Hover::Preferencia(n)),
+                                        "{id} {n} {w}x{h}"
+                                    );
+                                }
+                            }
+                            let (zona, esperado) = match id {
+                                "aim_assist" => (detalle.aim_modos[0], Hover::AimModo(0)),
+                                "auto_clicker" => (detalle.activacion_hold, Hover::AutoClickerHold),
+                                "jump_reset" => {
+                                    (detalle.jump_reset_sliders[0], Hover::JumpResetSlider(0))
+                                }
+                                _ => {
+                                    assert!(!ops.is_empty(), "{id} missing controls");
+                                    (ops[0].zona(detalle.visuales[0]), Hover::Visual(0))
+                                }
+                            };
+                            assert_eq!(hit(zona), Some(esperado), "{id} {w}x{h}");
+                        } else {
+                            assert!(ops.is_empty() && !activo, "{id}");
+                            assert!(detalle.preferencias.iter().all(|c| c.ancho() == 0));
+                            assert_eq!(hit(detalle.interruptor), None, "{id}");
+                            assert!(!st.config.alternar_modulo(i), "{id}");
+                            let aviso = if id == "no_hurt_cam" {
+                                "Lunar"
+                            } else {
+                                "not implemented"
+                            };
+                            assert!(m.detalle_estado().contains(aviso), "{id}");
+                        }
+                        assert!(clic_derecho(&mut st, w, h, x, y), "{id}");
+                        assert_eq!(st.modulo_seleccionado, None, "{id}");
+                        assert_eq!(st.scroll, scroll, "{id}");
+                    }
+                    if !rueda(&mut st, -120, w, h) {
+                        break;
+                    }
+                }
+            }
+            assert_eq!(vistos.len(), modules::MODULOS.len());
+            assert_eq!(disponibles, [0, 4, 13, 6, 4, 6, 7]);
+            assert_eq!(vistos.len() - disponibles.iter().sum::<usize>(), 29);
+        }
+    }
+
     fn abrir_modulo(st: &mut Estado, w: i32, h: i32, id: &str) {
         let indice = indice_por_id(id).unwrap();
         let mp = layout_modulos_pagina(
@@ -771,6 +1060,172 @@ mod tests {
             st.ritmo,
         );
         assert!(auto.cps.ancho() > 0 && auto.aim_modos[0].ancho() == 0);
+    }
+
+    #[test]
+    fn silent_y_movimiento_requieren_un_puente_compatible() {
+        struct Restablecer;
+        impl Drop for Restablecer {
+            fn drop(&mut self) {
+                crate::modules::actualizar_puente(None);
+            }
+        }
+        let _restablecer = Restablecer;
+        let (w, h) = (1280, 720);
+        let mut st = estado_con_menu(w, h);
+        st.pestana = Categoria::Combat;
+        abrir_modulo(&mut st, w, h, "aim_assist");
+        let aim = indice_por_id("aim_assist").unwrap();
+        let pagina = layout_modulos_pagina(
+            &layout_panel(w, h),
+            st.pestana,
+            0,
+            Some(aim),
+            &st.config,
+            false,
+        );
+        let switch = pagina.interruptor;
+        let (x, y) = ((switch.l + switch.r) / 2, (switch.t + switch.b) / 2);
+        assert!(!clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(!st.config.modulo_activo(aim));
+
+        assert!(crate::modules::actualizar_puente(Some(Default::default())));
+        assert_eq!(
+            hit_test_menu(w, h, st.pestana, 0, Some(aim), &st.config, false, x, y),
+            Some(Hover::InterruptorModulo(aim))
+        );
+        assert!(clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(st.config.modulo_activo(aim));
+
+        let silent = pagina.aim_modos[1];
+        assert!(clic_abajo(&mut st, w, h, silent.l + 4, silent.t + 4).guardar);
+        assert_eq!(st.config.aim_modo, ModoAim::Silent);
+        assert!(!st.config.modulo_activo(aim));
+        assert!(!st.config.modulos[aim]);
+        assert!(!clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(!st.config.modulo_activo(aim));
+
+        assert!(!st
+            .config
+            .modulo_disponible(indice_por_id("sprint").unwrap()));
+        assert!(crate::modules::actualizar_puente(Some(
+            crate::bridge::Features {
+                silent: true,
+                sprint: true,
+                no_jump_delay: true,
+                paused: false,
+                modules: None,
+                hud: crate::HudProtocol::Unsupported,
+            }
+        )));
+        assert!(clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(st.config.modulo_activo(aim));
+        for id in ["sprint", "no_jump_delay"] {
+            assert!(st.config.alternar_modulo(indice_por_id(id).unwrap()));
+            assert!(st.config.activo(id));
+        }
+        let human = pagina.aim_modos[2];
+        assert!(clic_abajo(&mut st, w, h, human.l + 4, human.t + 4).guardar);
+        assert!(st.config.modulo_activo(aim));
+        assert!(st.config.a_json().contains("\"mod_aim_assist\": true"));
+
+        assert!(volver_a_lista(&mut st));
+        st.pestana = Categoria::Move;
+        abrir_modulo(&mut st, w, h, "jump_reset");
+        let jump = indice_por_id("jump_reset").unwrap();
+        let pagina = layout_modulos_pagina(
+            &layout_panel(w, h),
+            st.pestana,
+            0,
+            Some(jump),
+            &st.config,
+            false,
+        );
+        let switch = pagina.interruptor;
+        let (x, y) = ((switch.l + switch.r) / 2, (switch.t + switch.b) / 2);
+        assert!(clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(st.config.modulo_activo(jump));
+        assert!(st.config.a_json().contains("\"mod_jump_reset\": true"));
+        assert!(crate::modules::actualizar_puente(None));
+        assert!(!st.config.activo("sprint"));
+        assert!(!st.config.activo("no_jump_delay"));
+        assert!(!st.config.modulo_activo(aim));
+        assert!(!st.config.modulo_activo(jump));
+    }
+
+    #[test]
+    fn seleccion_jump_reset_pendiente_guarda_ajustes_sin_activar_el_modulo() {
+        let (w, h) = (1280, 720);
+        let mut st = estado_con_menu(w, h);
+        st.pestana = Categoria::Move;
+        abrir_modulo(&mut st, w, h, "jump_reset");
+        let indice = indice_por_id("jump_reset").unwrap();
+        let mp = layout_modulos_pagina(
+            &layout_panel(w, h),
+            st.pestana,
+            0,
+            Some(indice),
+            &st.config,
+            false,
+        );
+        let [chance, minimo, maximo, retraso, espera] = mp.jump_reset_sliders;
+        let y = (chance.t + chance.b) / 2;
+        assert!(!clic_abajo(&mut st, w, h, chance.l, y).guardar);
+        assert_eq!(st.config.jump_reset_chance_pct, 0);
+        assert!(movimiento(&mut st, w, h, (chance.l + chance.r) / 2, y));
+        assert_eq!(st.config.jump_reset_chance_pct, 50);
+        assert!(soltar(&mut st));
+
+        let y = (maximo.t + maximo.b) / 2;
+        clic_abajo(&mut st, w, h, maximo.l, y);
+        assert_eq!(st.config.jump_reset_accuracy_max_pct, 0);
+        assert_eq!(st.config.jump_reset_accuracy_min_pct, 0);
+        assert!(soltar(&mut st));
+
+        let y = (minimo.t + minimo.b) / 2;
+        clic_abajo(&mut st, w, h, (minimo.l + minimo.r) / 2, y);
+        assert_eq!(st.config.jump_reset_accuracy_min_pct, 50);
+        assert_eq!(st.config.jump_reset_accuracy_max_pct, 50);
+        assert!(movimiento(&mut st, w, h, minimo.l - 10, y));
+        assert_eq!(st.config.jump_reset_accuracy_min_pct, 0);
+        assert_eq!(st.config.jump_reset_accuracy_max_pct, 50);
+        assert!(soltar(&mut st));
+
+        let y = (espera.t + espera.b) / 2;
+        assert!(!clic_abajo(&mut st, w, h, (espera.l + espera.r) / 2, y).guardar);
+        assert_eq!(st.slider, Some(SLIDER_JUMP_RESET_BASE + 4));
+        assert!(movimiento(&mut st, w, h, espera.r + 20, y));
+        assert_eq!(st.config.jump_reset_max_wait_ms, RANGOS_JUMP_RESET[4].1);
+        assert!(soltar(&mut st));
+
+        let y = (retraso.t + retraso.b) / 2;
+        assert!(!clic_abajo(&mut st, w, h, (retraso.l + retraso.r) / 2, y).guardar);
+        assert!((990..=1010).contains(&st.config.jump_reset_delay_ms));
+        assert!(soltar(&mut st));
+
+        assert!(!clic_abajo(&mut st, w, h, espera.l, (espera.t + espera.b) / 2).guardar);
+        assert_eq!(st.config.jump_reset_max_wait_ms, 0);
+        assert_eq!(st.config.jump_reset_delay_ms, 0);
+        assert!(soltar(&mut st));
+        assert_eq!(Config::parsear(&st.config.a_json()), st.config);
+        assert!(!st.config.modulo_activo(indice));
+        assert!(!clic_abajo(&mut st, w, h, mp.interruptor.l + 4, mp.interruptor.t + 4,).guardar);
+        assert!(!st.config.modulo_activo(indice));
+    }
+
+    #[test]
+    fn pulsar_icono_de_ajustes_no_activa_el_modulo() {
+        let (w, h) = (854, 480);
+        let mut st = estado_con_menu(w, h);
+        st.pestana = Categoria::Combat;
+        let auto = indice_por_id("auto_clicker").unwrap();
+        let pagina =
+            layout_modulos_pagina(&layout_panel(w, h), st.pestana, 0, None, &st.config, false);
+        let fila = pagina.filas.iter().find(|f| f.indice == auto).unwrap().caja;
+        let antes = st.config.a_json();
+        assert!(!clic_abajo(&mut st, w, h, fila.r - 65, (fila.t + fila.b) / 2).guardar);
+        assert_eq!(st.modulo_seleccionado, Some(auto));
+        assert_eq!(antes, st.config.a_json());
     }
 
     #[test]

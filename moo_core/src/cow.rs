@@ -489,6 +489,10 @@ pub fn pintar(
                     for (i, fila) in hp.filas.into_iter().enumerate() {
                         icono_fila(&draw, fila, i);
                     }
+                    if cfg.watermark && hp.previa.ancho() > 0 {
+                        let (x, y) = (hp.previa.l + 20, hp.previa.t + 19);
+                        cara(&draw, Caja::nueva(x, y, x + 30, y + 30));
+                    }
                 },
             );
         }
