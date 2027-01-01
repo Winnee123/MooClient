@@ -90,7 +90,14 @@ public final class AgentSettingsTest {
             String valid = session(9999, 1234, 1, 1);
             String movement = session(9999, 1234, 0, 0).replace("updated_ms=",
                     "sprint=1\nno_jump_delay=1\nupdated_ms=");
-            int moving = AgentSettings.Watcher.permissions(movement, 10000, 1234);
+            long moving = AgentSettings.Watcher.permissions(movement, 10000, 1234);
+            String extended = movement.replace("updated_ms=", "modules=1073741825\nupdated_ms=");
+            AgentSettings extras = AgentSettings.parse("{}", AgentSettings.Watcher.permissions(extended, 10000, 1234));
+            check(extras.modules == 1073741825 && extras.sprintEnabled, "high and low module bits");
+            for (String invalid : new String[]{"-1", "2147483648", "no", "2\nmodules=1"}) {
+                check(AgentSettings.Watcher.permissions(extended.replace("1073741825", invalid), 10000, 1234)
+                        == 0, "invalid module permission");
+            }
             AgentSettings controls = AgentSettings.parse("{}", moving);
             check(controls.sprintEnabled && controls.noJumpDelayEnabled && !controls.aimEnabled
                     && !controls.jumpEnabled, "independent movement toggles");

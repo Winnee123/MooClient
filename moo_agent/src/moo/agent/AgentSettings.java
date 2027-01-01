@@ -19,18 +19,20 @@ final class AgentSettings {
     final boolean aimEnabled;
     final boolean jumpEnabled;
     final boolean sprintEnabled, noJumpDelayEnabled;
+    final int modules;
     final int aimMode;
     final int[] aim; // fov, range in tenths, yaw, pitch, reaction, variation
     final int jumpDelayMs;
     final int jumpMaxWaitMs;
     final int jumpChance, jumpAccuracyMin, jumpAccuracyMax;
 
-    private AgentSettings(int permissions, int aimMode,
+    private AgentSettings(long permissions, int aimMode,
                           int[] aim, int jumpDelayMs, int jumpMaxWaitMs,
                           int jumpChance, int jumpAccuracyMin, int jumpAccuracyMax) {
         this.aimEnabled = (permissions & 1) != 0;
         this.jumpEnabled = (permissions & 2) != 0;
         this.sprintEnabled = (permissions & 4) != 0;
+        this.modules = (int) (permissions >>> 4);
         this.noJumpDelayEnabled = (permissions & 8) != 0;
         this.aimMode = aimMode;
         this.aim = aim;
@@ -45,7 +47,7 @@ final class AgentSettings {
         return new AgentSettings(0, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180, 100, 100, 100);
     }
 
-    static AgentSettings parse(String text, int permissions) {
+    static AgentSettings parse(String text, long permissions) {
         String trimmed = text.trim();
         if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
             throw new IllegalArgumentException("Expected a configuration object");
@@ -103,13 +105,14 @@ final class AgentSettings {
                 "active=1\\r?\\npid=([0-9]+)\\r?\\ngame_pid=([0-9]+)\\r?\\n"
                 + "aim=([01])\\r?\\njump=([01])\\r?\\n"
                 + "(?:sprint=([01])\\r?\\nno_jump_delay=([01])\\r?\\n)?"
+                + "(?:modules=([0-9]{1,10})\\r?\\n)?"
                 + "updated_ms=([0-9]+)\\r?\\n?");
         private final Path path;
         private final Path sessionPath;
         private long nextReadMs;
         private String previous;
         private AgentSettings current = disabled();
-        private int previousPermissions;
+        private long previousPermissions;
 
         private Watcher(Path path, Path sessionPath) {
             this.path = path;
@@ -135,7 +138,7 @@ final class AgentSettings {
         }
 
         AgentSettings refresh(long nowMs, long gamePid) {
-            int permissions = readSession(sessionPath, System.currentTimeMillis(), gamePid);
+            long permissions = readSession(sessionPath, System.currentTimeMillis(), gamePid);
             if (permissions != previousPermissions || nowMs >= nextReadMs) {
                 nextReadMs = nowMs + 100;
                 try {
@@ -158,7 +161,7 @@ final class AgentSettings {
             return current;
         }
 
-        private static int readSession(Path path, long nowMs, long gamePid) {
+        private static long readSession(Path path, long nowMs, long gamePid) {
             try {
                 if (!Files.isRegularFile(path) || Files.size(path) > MAX_LEASE_BYTES) return 0;
                 return permissions(new String(Files.readAllBytes(path), StandardCharsets.UTF_8), nowMs, gamePid);
@@ -167,19 +170,21 @@ final class AgentSettings {
             }
         }
 
-        static int permissions(String text, long nowMs, long gamePid) {
+        static long permissions(String text, long nowMs, long gamePid) {
             Matcher fields = SESSION.matcher(text);
             if (gamePid <= 0 || !fields.matches()) return 0;
             try {
                 long owner = Long.parseLong(fields.group(1));
                 long game = Long.parseLong(fields.group(2));
-                long updated = Long.parseLong(fields.group(7));
+                long modules = fields.group(7) == null ? 0 : Long.parseLong(fields.group(7));
+                if (modules > Integer.MAX_VALUE) return 0;
+                long updated = Long.parseLong(fields.group(8));
                 if (owner <= 0 || owner > 0xffff_ffffL || game != gamePid
                         || updated > nowMs || nowMs - updated > MAX_LEASE_AGE_MS) return 0;
                 return ("1".equals(fields.group(3)) ? 1 : 0)
                         | ("1".equals(fields.group(4)) ? 2 : 0)
                         | ("1".equals(fields.group(5)) ? 4 : 0)
-                        | ("1".equals(fields.group(6)) ? 8 : 0);
+                        | ("1".equals(fields.group(6)) ? 8 : 0) | (modules << 4);
             } catch (NumberFormatException invalid) {
                 return 0;
             }

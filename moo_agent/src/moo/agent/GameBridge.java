@@ -50,6 +50,7 @@ public final class GameBridge {
     private AgentSettings configuredAim;
     private String publishedState;
     private long lastPublishMs;
+    private int publishedModules;
     private long worldTicks;
     private long aimApplied;
     private long jumpApplied;
@@ -169,12 +170,14 @@ public final class GameBridge {
             if (player == null || world == null) {
                 tracking = false;
                 game.movement.release();
+                game.locals.release(context);
                 resetWithoutWorld(nowMs, config);
                 publish("waiting_world");
                 return;
             }
             boolean focused = game.focused.getBoolean(minecraft);
-            boolean menuOpen = game.currentScreen.get(minecraft) != null;
+            Object screen = game.currentScreen.get(minecraft);
+            boolean menuOpen = screen != null;
             boolean alive = callBoolean(game.isAlive, player)
                     && !callBoolean(game.isSpectator, player);
             Object options = game.gameSettings.get(minecraft);
@@ -183,14 +186,18 @@ public final class GameBridge {
             boolean attacking = callBoolean(game.isKeyDown, key);
             boolean usingItem = callBoolean(game.isUsingItem, player);
             boolean mining = attacking && game.isMiningBlock(minecraft);
-            tracking = config.aimEnabled && canMove && attacking && !usingItem && !mining;
+            Object pointed = game.pointedPlayer(minecraft);
             if (worldStep || !canMove) {
                 worldTicks++;
                 nextWorldMs = nowMs + 45;
+                game.locals.tick(context, nowMs, minecraft, world, player, options, screen, pointed,
+                        alive ? config.modules : 0, canMove, attacking, mining, usingItem);
                 game.movement.tick(player, options, canMove && config.sprintEnabled,
                         canMove && config.noJumpDelayEnabled);
             }
-            int aimFlags = bits(config.aimEnabled && alive, focused, menuOpen,
+            boolean aim = config.aimEnabled && alive && game.locals.rules.weaponAllowed(player);
+            tracking = aim && canMove && attacking && !usingItem && !mining;
+            int aimFlags = bits(aim, focused, menuOpen,
                     attacking, usingItem, mining);
             double[] playerValues = new double[]{
                     game.x.getDouble(player), game.y.getDouble(player), game.z.getDouble(player),
@@ -198,7 +205,7 @@ public final class GameBridge {
                     game.yaw.getFloat(player), game.pitch.getFloat(player)};
             // Once Minecraft itself reports a player under the crosshair, do
             // not drag the camera back to an imaginary point on their torso.
-            Targets targets = tracking && !game.pointingAtPlayer(minecraft)
+            Targets targets = tracking && pointed == null
                     ? game.targets(world, player, playerValues, config.aim[1] / 10.0) : Targets.EMPTY;
             int aimResult = MooNative.aimTick(context, nowMs, aimFlags, playerValues,
                     targets.ids, targets.positions, targets.flags, output);
@@ -254,6 +261,7 @@ public final class GameBridge {
             publish(canMove ? "ready" : "paused");
         } catch (Throwable failure) {
             game.movement.release();
+            game.locals.release(context);
             fail("tick", failure);
         }
     }
@@ -316,14 +324,16 @@ public final class GameBridge {
 
     private synchronized void publish(String state) {
         long now = System.currentTimeMillis();
-        if (state.equals(publishedState) && now - lastPublishMs < 5000) return;
+        Bindings game = bindings;
+        int modules = game == null ? 0 : game.locals.available();
+        if (state.equals(publishedState) && publishedModules == modules && now - lastPublishMs < 5000) return;
         try {
             Files.createDirectories(statusPath.getParent());
             Path part = statusPath.resolveSibling("bridge.status.tmp");
-            Bindings game = bindings;
             int movement = game == null ? 0 : bits(game.movement.supportsSprint(),
                     game.movement.supportsNoJumpDelay());
-            Files.write(part, ("protocol=3\nstate=" + state + "\nmovement=" + movement
+            Files.write(part, ("protocol=4\nstate=" + state + "\nmovement=" + movement
+                    + "\nmodules=" + modules
                     + "\npid=" + processId + "\nupdated_ms=" + now
                     + "\nworld_ticks=" + worldTicks
                     + "\naim_applied=" + aimApplied
@@ -336,6 +346,7 @@ public final class GameBridge {
                 Files.move(part, statusPath, StandardCopyOption.REPLACE_EXISTING);
             }
             publishedState = state;
+            publishedModules = modules;
             lastPublishMs = now;
         } catch (IOException ignored) {
             // Keep the previous state so the next tick retries publication.
@@ -352,6 +363,7 @@ public final class GameBridge {
         final Field onGround, hurtTime, capabilities, isFlying, riding;
         final Class<?> entityClass, playerClass;
         final Movement movement;
+        final LocalModules locals;
 
         private Bindings(Class<?> minecraft) throws ReflectiveOperationException {
             singleton = method(minecraft, new Class<?>[0], "A", "getMinecraft");
@@ -368,6 +380,7 @@ public final class GameBridge {
             players = field(world.getType(), "j", "playerEntities");
             playerClass = player.getType();
             movement = new Movement(playerClass, gameSettings.getType());
+            locals = new LocalModules(minecraft, playerClass, gameSettings.getType());
             x = field(playerClass, "s", "posX");
             y = field(playerClass, "t", "posY");
             z = field(playerClass, "u", "posZ");
@@ -436,13 +449,14 @@ public final class GameBridge {
             return kind instanceof Enum && "BLOCK".equals(((Enum<?>) kind).name());
         }
 
-        boolean pointingAtPlayer(Object minecraft) throws IllegalAccessException {
-            if (hitEntity == null) return false;
+        Object pointedPlayer(Object minecraft) throws IllegalAccessException {
+            if (hitEntity == null) return null;
             Object hit = objectMouseOver.get(minecraft);
-            if (hit == null) return false;
+            if (hit == null) return null;
             Object kind = hitType.get(hit);
-            return kind instanceof Enum && "ENTITY".equals(((Enum<?>) kind).name())
-                    && getTeam.getDeclaringClass().isInstance(hitEntity.get(hit));
+            if (!(kind instanceof Enum) || !"ENTITY".equals(((Enum<?>) kind).name())) return null;
+            Object entity = hitEntity.get(hit);
+            return getTeam.getDeclaringClass().isInstance(entity) ? entity : null;
         }
 
         Targets targets(Object worldObject, Object local, double[] player, double range)
@@ -459,6 +473,7 @@ public final class GameBridge {
                 if (dx * dx + dz * dz > range * range || !callBoolean(isAlive, candidate)
                         || callBoolean(isSpectator, candidate)
                         || callBoolean(isInvisible, candidate, local)
+                        || !locals.rules.eligible(local, candidate)
                         || !callBoolean(lineOfSight, local, candidate)) continue;
                 Object team = getTeam.invoke(candidate);
                 if (localTeam != null && localTeam.equals(team)) continue;

@@ -16,6 +16,7 @@ mod perfiles;
 mod pintar_panel;
 mod slinky;
 mod ventana;
+pub mod visible;
 
 use auto_clicker::{emitir_clic, AutoClicker, TipoClic};
 use config::{ActivacionAutoClicker, Config};
@@ -156,7 +157,10 @@ fn desarmar_config_anterior(ruta: &Path) -> io::Result<()> {
         return Ok(());
     };
     let mut cambio = false;
-    for id in MODULOS_DE_SESION {
+    for id in MODULOS_DE_SESION
+        .into_iter()
+        .chain(modules::EXTENSIONES.iter().copied())
+    {
         let clave = format!("mod_{id}");
         if json.get(&clave).and_then(|v| v.as_bool()) == Some(true) {
             json[clave] = false.into();
@@ -182,7 +186,10 @@ const MODULOS_DE_SESION: [&str; 5] = [
 ];
 
 fn desarmar_modulos(cfg: &mut Config) {
-    for id in MODULOS_DE_SESION {
+    for id in MODULOS_DE_SESION
+        .into_iter()
+        .chain(modules::EXTENSIONES.iter().copied())
+    {
         if let Some(i) = modules::indice_por_id(id) {
             cfg.modulos[i] = false;
         }
@@ -241,6 +248,7 @@ fn cursor_visible() -> bool {
 struct App {
     st: Estado,
     session: bridge::HudSession,
+    scene: visible::Screen,
     game_pid: Option<u32>,
     conoce_estado_juego: bool,
     dir: PathBuf,
@@ -263,6 +271,7 @@ impl Default for App {
         Self {
             st,
             session: bridge::HudSession::default(),
+            scene: visible::Screen::default(),
             game_pid: None,
             conoce_estado_juego: false,
             dir,
@@ -347,6 +356,7 @@ impl App {
     }
     fn ocultar(&mut self) {
         let _ = self.session.stop();
+        self.scene = visible::Screen::default();
         modules::actualizar_puente(None);
         if soltar(&mut self.st) {
             self.guardar();
@@ -389,23 +399,22 @@ impl App {
                     }
                 }
             }
-            Some(Hover::InterruptorModulo(i))
-                if efecto.guardar
-                    && (self.st.config.activo("notifications")
-                        || MODULOS[i].id == "notifications") =>
-            {
-                let estado = if self.st.config.modulo_activo(i) {
-                    "enabled"
-                } else {
-                    "disabled"
-                };
-                self.avisar(format!("{} · {estado}", MODULOS[i].nombre));
-            }
+            Some(Hover::InterruptorModulo(i)) if efecto.guardar => self.avisar_cambio_modulo(i),
             Some(Hover::RestablecerHud) => self.avisar("positions reset"),
             _ => {}
         }
         if efecto.guardar {
             self.guardar();
+        }
+    }
+    fn avisar_cambio_modulo(&mut self, i: usize) {
+        if self.st.config.activo("notifications") || MODULOS[i].id == "notifications" {
+            let estado = if self.st.config.modulo_activo(i) {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            self.avisar(format!("{} · {estado}", MODULOS[i].nombre));
         }
     }
     fn clic_derecho(&mut self, x: i32, y: i32) -> bool {
@@ -434,6 +443,15 @@ impl App {
             self.conoce_estado_juego = false;
             self.auto_clicker.suspender();
             desarmar_modulos(&mut self.st.config);
+        }
+        // If the player leaves a private world, a previous opt-in must not
+        // operate the next inventory or consume items after reconnecting.
+        if cambio {
+            for (i, m) in MODULOS.iter().enumerate() {
+                if m.solo_local() && !m.disponible() {
+                    self.st.config.modulos[i] = false;
+                }
+            }
         }
         self.conoce_estado_juego |= puente_listo.is_some();
         cambio || nueva
@@ -472,12 +490,25 @@ impl App {
         } else {
             entrada_juego(pid)
         };
-        let listo = entrada.is_ok() && !fin.load(Ordering::Acquire);
+        let en_ejecucion = !fin.load(Ordering::Acquire);
+        let listo = entrada.is_ok() && en_ejecucion;
+        let inventario = en_ejecucion
+            && puente.is_some_and(|f| f.paused)
+            && self.st.visible
+            && !self.st.menu_abierto
+            && entrada_juego(pid).is_ok();
+        let permisos = if listo || inventario {
+            modules::activas(&self.st.config, inventario)
+        } else {
+            0
+        };
+        pintar |= self.scene.update(pid, permisos, ahora);
         if self
             .session
             .publish(
                 pid,
                 bridge::Permissions {
+                    modules: permisos,
                     aim: listo && self.st.config.activo("aim_assist"),
                     jump: listo && self.st.config.activo("jump_reset"),
                     sprint: listo && self.st.config.activo("sprint"),
@@ -498,6 +529,7 @@ impl App {
         if activar {
             if let Some(i) = modules::indice_por_id("auto_clicker") {
                 self.st.config.alternar_modulo(i);
+                self.avisar_cambio_modulo(i);
                 self.guardar();
             }
             pintar = true;
@@ -585,6 +617,9 @@ impl App {
         DeleteObject(fondo);
         SetBkMode(hdc, TRANSPARENT as i32);
         let tema = tema(st.config.acento);
+        if !st.menu_abierto && st.visible {
+            self.scene.draw(hdc, w, h, &tema);
+        }
         let solo_hud = st.editando_hud || st.arrastre.is_some();
         if solo_hud {
             let ancho = (w - 12).clamp(120, 148);

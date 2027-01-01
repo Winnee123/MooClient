@@ -1,4 +1,4 @@
-//! Catálogo de referencia. Aim Assist y Jump Reset requieren un puente activo.
+//! Catálogo con disponibilidad calculada para la instancia de juego activa.
 //!
 //! Los nombres, descripciones y categorías se extrajeron de `libslinky.dll`
 //! y se mantienen los identificadores de las configuraciones anteriores.
@@ -84,38 +84,82 @@ pub struct Modulo {
 pub enum Motor {
     Local,
     Pendiente,
+    Puente,
+}
+
+/// Índices del protocolo 4 compartidos con el agente. El HUD solo permite
+/// activar funciones cuyo adaptador está disponible en esta instancia.
+pub const EXTENSIONES: &[&str] = &[
+    "fullbright",    // 0
+    "no_hurt_cam",   // 1
+    "auto_tool",     // 2
+    "auto_weapon",   // 3
+    "safe_walk",     // 4
+    "bridge_assist", // 5
+    "anti_debuff",   // 6
+    "teams",         // 7
+    "friends",       // 8
+    "anti_bot",      // 9
+    "weapons",       // 10
+    "fast_place",    // 11
+    "fast_mine",     // 12
+    "no_hit_delay",  // 13
+    "no_use_delay",  // 14
+    "refill",        // 15
+    "inv_manager",   // 16
+    "chest_stealer", // 17
+    "inv_walk",      // 18
+    "null_move",     // 19
+    "name_tags",     // 20
+    "player_esp",    // 21
+    "item_esp",      // 22
+    "indicators",    // 23
+    "pointers",      // 24
+    "trajectories",  // 25
+    "ping_fix",      // 26
+    "block_esp",     // 27
+    "chest_esp",     // 28
+    "auto_soup",     // 29
+    "auto_pot",      // 30
+];
+
+pub fn extension(id: &str) -> u32 {
+    EXTENSIONES
+        .iter()
+        .position(|&name| name == id)
+        .map_or(0, |i| 1 << i)
+}
+
+pub fn activas(cfg: &crate::config::Config, inventario: bool) -> u32 {
+    // Read the negotiated mask once. Only enabled switches need an ID lookup.
+    let disponibles = PUENTE_LISTO
+        .with(Cell::get)
+        .and_then(|f| f.modules)
+        .unwrap_or(0);
+    if disponibles == 0 {
+        return 0;
+    }
+    let mut bits = 0;
+    for (m, &on) in MODULOS.iter().zip(&cfg.modulos) {
+        if !on {
+            continue;
+        }
+        let admite_menu = matches!(
+            m.id,
+            "refill" | "inv_manager" | "chest_stealer" | "inv_walk"
+        );
+        if !inventario || admite_menu {
+            bits |= extension(m.id);
+        }
+    }
+    bits & disponibles
 }
 
 impl Modulo {
     pub fn motor(&self) -> Motor {
         match self.id {
-            // HUD / utilidades del panel (ya estaban disponibles).
             "gui" | "mod_overlay" | "notifications" | "debug" | "auto_clicker" => Motor::Local,
-            // Combat — implementado en Slinky (Combat.java).
-            "auto_block" | "auto_weapon" | "criticals" | "hit_select" | "sprint_reset" => {
-                Motor::Local
-            }
-            // Move — implementado en Slinky (Movement.java / Combat.java).
-            "fast_accel" | "instant_stop" | "inv_walk" | "keep_sprint" | "no_slow"
-            | "null_move" | "safe_walk" | "strafe" => Motor::Local,
-            // Block — implementado en Slinky (Building.java / UseItems.java).
-            "auto_tool" | "block_in" | "bridge_assist" | "clutch" | "fast_place" | "fast_mine" => {
-                Motor::Local
-            }
-            // Player — implementado en Slinky (PlayerMods.java / UseItems.java).
-            "auto_pot" | "auto_rod" | "auto_soup" | "inv_manager" | "refill" => Motor::Local,
-            // Others — implementado en Slinky (Combat.java / UseItems.java).
-            "anti_bot" | "chest_stealer" | "friends" | "ping_fix" | "teams" => Motor::Local,
-            // Visuals — implementado en Slinky (Visuals.java / FreeLook.java / CameraEffects.java).
-            "anti_debuff" | "block_esp" | "chest_esp" | "free_look" | "indicators" | "item_esp"
-            | "name_tags" | "no_hurt_cam" | "player_esp" | "pointers" | "trajectories" => {
-                Motor::Local
-            }
-            // Estos módulos requieren datos y cambios en el ciclo de Minecraft.
-            "aim_assist" | "jump_reset" | "no_hit_delay" | "sprint" | "no_jump_delay" => {
-                Motor::Pendiente
-            }
-            // Pendiente: no hay implementación conectada al juego.
+            _ if self.requiere_puente() => Motor::Puente,
             _ => Motor::Pendiente,
         }
     }
@@ -124,31 +168,42 @@ impl Modulo {
         matches!(
             self.id,
             "aim_assist" | "jump_reset" | "sprint" | "no_jump_delay"
-        )
+        ) || extension(self.id) != 0
     }
 
     pub fn disponible(&self) -> bool {
-        match self.id {
-            "sprint" => PUENTE_LISTO.with(|estado| estado.get().is_some_and(|f| f.sprint)),
-            "no_jump_delay" => {
-                PUENTE_LISTO.with(|estado| estado.get().is_some_and(|f| f.no_jump_delay))
-            }
-            "aim_assist" | "jump_reset" => PUENTE_LISTO.with(|estado| estado.get().is_some()),
-            _ => self.motor() == Motor::Local,
+        if self.motor() == Motor::Local {
+            return true;
         }
+        PUENTE_LISTO.with(|estado| {
+            estado.get().is_some_and(|f| match self.id {
+                "sprint" => f.sprint,
+                "no_jump_delay" => f.no_jump_delay,
+                "aim_assist" | "jump_reset" => true,
+                _ => f.modules.unwrap_or(0) & extension(self.id) != 0,
+            })
+        })
+    }
+
+    pub fn solo_local(&self) -> bool {
+        matches!(
+            self.id,
+            "auto_pot" | "auto_soup" | "refill" | "inv_manager" | "chest_stealer"
+        )
     }
 
     pub fn estado_puente(&self) -> &'static str {
         match PUENTE_LISTO.with(Cell::get) {
             None => "bridge off",
-            Some(f) if !f.silent => "update",
+            Some(f) if !f.silent || (f.modules.is_none() && extension(self.id) != 0) => "update",
+            Some(_) if self.solo_local() => "local only",
             Some(_) => "unavailable",
         }
     }
 }
 
-/// Los 67 identificadores originales más Jump Reset, propio de MooClient.
-pub static MODULOS: [Modulo; 68] = [
+/// Mantener los índices existentes al añadir entradas al final del catálogo.
+pub static MODULOS: [Modulo; 69] = [
     // Combat (17)
     Modulo {
         id: "aim_assist",
@@ -165,13 +220,13 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "auto_clicker",
         nombre: "auto clicker",
-        descripcion: "clicks for you when holding down left-click.",
+        descripcion: "hold left-click or toggle with the assigned key.",
         categoria: Categoria::Combat,
     },
     Modulo {
         id: "auto_weapon",
         nombre: "auto weapon",
-        descripcion: "selects your weapon when aiming on players.",
+        descripcion: "selects a sword when attacking a player. release to restore your slot.",
         categoria: Categoria::Combat,
     },
     Modulo {
@@ -249,20 +304,20 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "weapons",
         nombre: "weapons",
-        descripcion: "configure which items are considered weapons.",
+        descripcion: "only assist aim while holding a sword or axe.",
         categoria: Categoria::Combat,
     },
     // Visual (15)
     Modulo {
         id: "anti_debuff",
         nombre: "anti debuff",
-        descripcion: "removes negative visual effects.",
+        descripcion: "reduces nausea distortion without changing active effects.",
         categoria: Categoria::Visual,
     },
     Modulo {
         id: "block_esp",
         nombre: "block esp",
-        descripcion: "highlights blocks.",
+        descripcion: "shows the block under your crosshair.",
         categoria: Categoria::Visual,
     },
     Modulo {
@@ -274,7 +329,7 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "chest_esp",
         nombre: "chest esp",
-        descripcion: "highlights chests.",
+        descripcion: "marks visible standard chests in first person.",
         categoria: Categoria::Visual,
     },
     Modulo {
@@ -316,7 +371,7 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "no_hurt_cam",
         nombre: "no hurt cam",
-        descripcion: "removes camera shake when taking damage.",
+        descripcion: "use the Hurt Cam setting in Lunar to disable damage tilt.",
         categoria: Categoria::Visual,
     },
     Modulo {
@@ -328,13 +383,13 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "player_esp",
         nombre: "player esp",
-        descripcion: "highlights other players.",
+        descripcion: "marks visible players in first person.",
         categoria: Categoria::Visual,
     },
     Modulo {
         id: "pointers",
         nombre: "pointers",
-        descripcion: "points to other players.",
+        descripcion: "places a dot below visible players.",
         categoria: Categoria::Visual,
     },
     Modulo {
@@ -432,7 +487,7 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "fast_mine",
         nombre: "fast mine",
-        descripcion: "increases block mining speed.",
+        descripcion: "reduces the pause between breaking blocks.",
         categoria: Categoria::Block,
     },
     Modulo {
@@ -451,13 +506,13 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "anti_bot",
         nombre: "anti bot",
-        descripcion: "ignores npcs for specific modules.",
+        descripcion: "skip new or invalid player entries while aiming.",
         categoria: Categoria::Utility,
     },
     Modulo {
         id: "auto_pot",
         nombre: "auto pot",
-        descripcion: "uses healing potions for you.",
+        descripcion: "drink a healing potion at half health. private local worlds only.",
         categoria: Categoria::Player,
     },
     Modulo {
@@ -469,7 +524,7 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "auto_soup",
         nombre: "auto soup",
-        descripcion: "uses soups for you.",
+        descripcion: "eat soup when hungry. private local worlds only.",
         categoria: Categoria::Player,
     },
     Modulo {
@@ -481,13 +536,14 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "chest_stealer",
         nombre: "chest stealer",
-        descripcion: "automatically loots chests for you.",
+        descripcion:
+            "open a normal chest in a private world and release the controls to transfer stacks.",
         categoria: Categoria::Utility,
     },
     Modulo {
         id: "debug",
         nombre: "debug",
-        descripcion: "prints debug information in chat.",
+        descripcion: "shows left/right CPS and game resolution on the HUD.",
         categoria: Categoria::Utility,
     },
     Modulo {
@@ -499,13 +555,13 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "friends",
         nombre: "friends",
-        descripcion: "lets you mark other players as friendly.",
+        descripcion: "press pick block on a player to toggle friendship for this world.",
         categoria: Categoria::Utility,
     },
     Modulo {
         id: "inv_manager",
         nombre: "inv manager",
-        descripcion: "organises your inventory for you.",
+        descripcion: "compact your open inventory in a private local world.",
         categoria: Categoria::Player,
     },
     Modulo {
@@ -529,25 +585,25 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "no_use_delay",
         nombre: "no use delay",
-        descripcion: "removes vanilla delay when consuming items.",
+        descripcion: "reduces repeat use delay for food and drinks.",
         categoria: Categoria::Player,
     },
     Modulo {
         id: "ping_fix",
         nombre: "ping fix",
-        descripcion: "shows your real ping while using lag mods.",
+        descripcion: "shows the latest latency from the player list.",
         categoria: Categoria::Utility,
     },
     Modulo {
         id: "refill",
         nombre: "refill",
-        descripcion: "automatically moves items into your hotbar.",
+        descripcion: "swap partial stacks for larger ones in your open local inventory.",
         categoria: Categoria::Player,
     },
     Modulo {
         id: "teams",
         nombre: "teams",
-        descripcion: "ignores teammates for specific modules.",
+        descripcion: "ignore teammates when selecting a weapon and aiming.",
         categoria: Categoria::Utility,
     },
     Modulo {
@@ -559,8 +615,14 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "jump_reset",
         nombre: "jump reset",
-        descripcion: "jumps on damage detected while grounded; does not change knockback velocity.",
+        descripcion: "jumps when hit on the ground. leaves knockback velocity unchanged.",
         categoria: Categoria::Move,
+    },
+    Modulo {
+        id: "fullbright",
+        nombre: "fullbright",
+        descripcion: "brighten the world. restores your brightness when disabled.",
+        categoria: Categoria::Visual,
     },
 ];
 
@@ -578,8 +640,10 @@ pub fn indices_de(categoria: Categoria) -> Vec<usize> {
             0
         } else if MODULOS[i].disponible() {
             1
-        } else {
+        } else if MODULOS[i].requiere_puente() {
             2
+        } else {
+            3
         }
     });
     indices
@@ -596,10 +660,16 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn el_registro_conserva_los_67_modulos_y_anade_jump_reset() {
-        assert_eq!(MODULOS.len(), 68);
+    fn el_registro_conserva_indices_y_anade_fullbright() {
+        assert_eq!(MODULOS.len(), 69);
+        assert_eq!(indice_por_id("jump_reset"), Some(67));
+        assert_eq!(indice_por_id("fullbright"), Some(68));
+        for (i, &id) in EXTENSIONES.iter().enumerate() {
+            assert_eq!(extension(id), 1 << i);
+            assert!(indice_por_id(id).is_some());
+        }
         assert_eq!(indices_de(Categoria::Combat).len(), 17);
-        assert_eq!(indices_de(Categoria::Visual).len(), 15);
+        assert_eq!(indices_de(Categoria::Visual).len(), 16);
         assert_eq!(indices_de(Categoria::Move).len(), 11);
         assert_eq!(indices_de(Categoria::Block).len(), 7);
         assert_eq!(indices_de(Categoria::Utility).len(), 9);

@@ -39,6 +39,32 @@ fn with_runtime<T>(handle: jlong, f: impl FnOnce(&mut MooRuntime) -> T) -> Resul
 }
 
 #[no_mangle]
+pub extern "system" fn Java_moo_MooNative_publishHud(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    frame: JByteArray<'_>,
+) -> jint {
+    catch_unwind(|| {
+        if !matches!(env.get_array_length(&frame), Ok(0..=4096)) {
+            return INVALID_INPUT;
+        }
+        let Ok(bytes) = env.convert_byte_array(&frame) else {
+            return INVALID_INPUT;
+        };
+        with_runtime(handle, |_| {
+            if moo_core::visible::publish(&bytes) {
+                0
+            } else {
+                INTERNAL_ERROR
+            }
+        })
+        .unwrap_or(INVALID_CONTEXT)
+    })
+    .unwrap_or(INTERNAL_ERROR)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_moo_MooNative_create(_env: JNIEnv<'_>, _class: JClass<'_>) -> jlong {
     catch_unwind(|| {
         let Ok(mut guard) = registry().lock() else {

@@ -1,0 +1,173 @@
+package moo.agent;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
+
+/** Game-thread filters. Friends are scoped to the current world and never persisted. */
+final class TargetRules {
+    static final int TEAM = 128, FRIENDS = 256, ANTI_BOT = 512, WEAPONS = 1024;
+    private static final int MIN_TICKS = 20;
+    private final Set<UUID> friends = new HashSet<UUID>();
+    private final Class<?> playerType;
+    private final Method sameTeam, uuid, keyDown, held, item;
+    private final Field ticks, pick, count;
+    private final Class<?> sword, axe;
+    private Object world;
+    private int supported, enabled;
+    private boolean armed;
+    private String notice = "";
+
+    TargetRules(Class<?> minecraft, Class<?> player, Class<?> settings) {
+        this(player, settings, null, null);
+    }
+
+    // Synthetic games can supply their own item classes.
+    TargetRules(Class<?> player, Class<?> settings, Class<?> swordClass, Class<?> axeClass) {
+        Method team = method(player, "bO", "getTeam");
+        playerType = team == null ? player : team.getDeclaringClass();
+        sameTeam = teamMethod(playerType);
+        uuid = method(playerType, "aK", "getUniqueID");
+        ticks = field(playerType, "W", "ticksExisted");
+        pick = field(settings, "aj", "keyBindPickBlock");
+        keyDown = pick == null ? null : method(pick.getType(), "d", "isKeyDown");
+        held = method(player, "bZ", "getHeldItem");
+        Class<?> stack = held == null ? null : held.getReturnType();
+        count = field(stack, "b", "stackSize");
+        item = method(stack, "b", "getItem");
+        Class<?> base = item == null ? null : item.getReturnType();
+        sword = weapon(base, swordClass, "aay", "ItemSword");
+        axe = weapon(base, axeClass, "yl", "ItemAxe");
+        if (sameTeam != null) supported |= TEAM;
+        if (uuid != null && uuid.getReturnType() == UUID.class) {
+            if (ticks != null && ticks.getType() == int.class) supported |= ANTI_BOT;
+            if (keyDown != null && keyDown.getReturnType() == boolean.class) supported |= FRIENDS;
+        }
+        if (sword != null && axe != null && count != null && count.getType() == int.class)
+            supported |= WEAPONS;
+    }
+
+    int supported() {
+        return supported;
+    }
+
+    void tick(Object level, Object player, Object options, Object pointedPlayer, int flags) {
+        if (world != level) {
+            release();
+            world = level;
+        }
+        enabled = level == null ? 0 : flags & supported;
+        if ((enabled & FRIENDS) == 0 || player == null || options == null) {
+            armed = false;
+            return;
+        }
+        try {
+            Object key = pick.get(options);
+            if (key == null) {
+                armed = false;
+                return;
+            }
+            boolean down = (Boolean) keyDown.invoke(key);
+            boolean pressed = armed && down;
+            // Consume every press, even one that began over empty space.
+            armed = !down;
+            if (!pressed || player == pointedPlayer || !playerType.isInstance(pointedPlayer)) return;
+            UUID id = (UUID) uuid.invoke(pointedPlayer);
+            if (!valid(id) || id.equals(uuid.invoke(player))) return;
+            if (friends.remove(id)) notice = "Friend removed";
+            else {
+                friends.add(id);
+                notice = "Friend added";
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            armed = false;
+            supported &= ~FRIENDS;
+        }
+    }
+
+    boolean eligible(Object player, Object target) {
+        if (player == null || player == target || !playerType.isInstance(target)) return false;
+        try {
+            if ((enabled & TEAM) != 0 && (Boolean) sameTeam.invoke(player, target)) return false;
+            if ((enabled & (FRIENDS | ANTI_BOT)) == 0) return true;
+            UUID id = (UUID) uuid.invoke(target);
+            if ((enabled & ANTI_BOT) != 0 && (!valid(id) || ticks.getInt(target) < MIN_TICKS))
+                return false;
+            return (enabled & FRIENDS) == 0 || !friends.contains(id);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return false;
+        }
+    }
+
+    boolean weaponAllowed(Object player) {
+        if ((enabled & WEAPONS) == 0) return true;
+        if (player == null) return false;
+        try {
+            Object stack = held.invoke(player);
+            if (stack == null || count.getInt(stack) <= 0) return false;
+            Object type = item.invoke(stack);
+            return sword.isInstance(type) || axe.isInstance(type);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return false;
+        }
+    }
+
+    String pollNotice() {
+        String result = notice;
+        notice = "";
+        return result;
+    }
+
+    void release() {
+        world = null;
+        armed = false;
+        enabled = 0;
+        friends.clear();
+        notice = "";
+    }
+
+    private static boolean valid(UUID id) {
+        return id != null && (id.getLeastSignificantBits() != 0 || id.getMostSignificantBits() != 0);
+    }
+
+    private static Method teamMethod(Class<?> player) {
+        for (Class<?> type = player; type != null; type = type.getSuperclass()) {
+            Method check = method(player, "c", "isOnSameTeam", type);
+            if (check != null && check.getReturnType() == boolean.class) return check;
+        }
+        return null;
+    }
+
+    private static Method method(Class<?> owner, String obf, String name, Class<?>... args) {
+        if (owner == null) return null;
+        try {
+            try { return owner.getMethod(obf, args); }
+            catch (NoSuchMethodException missing) { return owner.getMethod(name, args); }
+        } catch (NoSuchMethodException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    private static Field field(Class<?> owner, String obf, String name) {
+        if (owner == null) return null;
+        try {
+            try { return owner.getField(obf); }
+            catch (NoSuchFieldException missing) { return owner.getField(name); }
+        } catch (NoSuchFieldException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    private static Class<?> weapon(Class<?> base, Class<?> type, String obf, String name) {
+        if (base == null) return null;
+        try {
+            if (type == null) type = Class.forName("zw".equals(base.getName()) ? obf :
+                    "net.minecraft.item." + name, false, base.getClassLoader());
+            return base.isAssignableFrom(type) ? type : null;
+        } catch (ClassNotFoundException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+}

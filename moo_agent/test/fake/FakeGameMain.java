@@ -23,6 +23,7 @@ public final class FakeGameMain {
         Path session = Paths.get(testRoot, "MooClient", "session.status");
         Files.createDirectories(session.getParent());
         AtomicBoolean sessionActive = new AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicReference<Throwable> heartbeatError = new java.util.concurrent.atomic.AtomicReference<>();
         Thread sessionHeartbeat = new Thread(() -> {
             while (sessionActive.get()) {
                 try {
@@ -32,7 +33,8 @@ public final class FakeGameMain {
                     Thread.currentThread().interrupt();
                     break;
                 } catch (Exception error) {
-                    throw new IllegalStateException("Synthetic MooClient session failed", error);
+                    heartbeatError.set(error);
+                    return;
                 }
             }
         }, "Synthetic MooClient session");
@@ -57,7 +59,7 @@ public final class FakeGameMain {
         while (System.nanoTime() < until) {
             if (Files.isRegularFile(status)) {
                 String state = new String(Files.readAllBytes(status), StandardCharsets.UTF_8);
-                if (state.contains("protocol=3\nstate=ready") && counter(state, "movement") == 3
+                if (state.contains("protocol=4\nstate=ready") && counter(state, "movement") == 3 && (counter(state, "modules") & 65) == 65
                         && counter(state, "world_ticks") > 0) {
                     ready = true;
                     break;
@@ -80,6 +82,7 @@ public final class FakeGameMain {
         }
         if (!(game.h.y < 0.0f)) throw new AssertionError("Aim Assist did not turn the camera");
         game.gameThread.submit(() -> {
+            if (game.t.aJ != 10f) throw new AssertionError("Fullbright was not applied");
             if (game.h.turns < 1) throw new AssertionError("Aim Assist bypassed vanilla setAngles");
             if (Math.abs(game.h.A - game.h.y) > 0.0001f
                     || Math.abs(game.h.B - game.h.z) > 0.0001f) {
@@ -141,8 +144,9 @@ public final class FakeGameMain {
         if (game.h.jumps != 2) throw new AssertionError("A second damage pulse was missed");
         checkMovementAndInstantTurn(game, target, session.resolveSibling("config.json"));
         sessionActive.set(false);
-        sessionHeartbeat.interrupt();
+        // Let an in-flight atomic session write finish before the expiry test.
         sessionHeartbeat.join(1000);
+        if (heartbeatError.get() != null) throw new AssertionError("Synthetic heartbeat failed", heartbeatError.get());
         if (sessionHeartbeat.isAlive()) throw new AssertionError("Heartbeat did not stop");
         Thread.sleep(950);
         if (game.h.sprinting) throw new AssertionError("Expired session left Sprint active");
@@ -155,7 +159,7 @@ public final class FakeGameMain {
         Thread.sleep(150);
         if (game.h.sprinting) throw new AssertionError("Explicit close left Sprint active");
         checkStopped(game, 2, "Explicit close");
-        System.out.println("Synthetic game passed (visible Silent, Sprint, No Jump Delay, Jump Reset, startup, forced exit, close)");
+        System.out.println("Synthetic game passed (visible Silent, Sprint, No Jump Delay, Jump Reset, Fullbright, startup, forced exit, close)");
     }
 
     private static void checkCrosshair(ave game, bde target) throws Exception {
@@ -244,6 +248,7 @@ public final class FakeGameMain {
         game.gameThread.submit(() -> { game.m = new Object(); game.h.bn = 7; game.t.ac.h = true; }).get();
         Thread.sleep(180);
         if (game.h.sprinting || game.h.bn != 7) throw new AssertionError("Menu did not suspend movement");
+        if (game.t.aJ != 0.6f) throw new AssertionError("Menu did not restore normal brightness");
         String paused = new String(Files.readAllBytes(config.resolveSibling("bridge.status")), StandardCharsets.UTF_8);
         if (!paused.contains("state=paused\n")) throw new AssertionError("HUD was not told to pause input");
         game.gameThread.submit(() -> game.m = null).get();
@@ -252,6 +257,7 @@ public final class FakeGameMain {
         game.gameThread.submit(() -> game.t.ac.h = false).get();
         Thread.sleep(180);
         if (!game.h.sprinting || game.h.bn != 0) throw new AssertionError("Movement did not resume");
+        if (game.t.aJ != 10f) throw new AssertionError("Fullbright did not resume");
         String resumed = new String(Files.readAllBytes(config.resolveSibling("bridge.status")), StandardCharsets.UTF_8);
         if (!resumed.contains("state=ready\n")) throw new AssertionError("HUD was not told to resume input");
     }
@@ -264,6 +270,7 @@ public final class FakeGameMain {
         Thread.sleep(100);
         game.gameThread.submit(() -> game.h.au = 10).get();
         Thread.sleep(250);
+        if (game.t.aJ != 0.6f) throw new AssertionError("Brightness was not restored at " + scenario);
         if (game.h.y != 0.0f || game.h.jumps != expectedJumps) {
             throw new AssertionError(scenario + " allowed aiming or jumping");
         }
@@ -275,7 +282,7 @@ public final class FakeGameMain {
         Path temp = session.resolveSibling("session.status.tmp");
         String pid = ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
         Files.write(temp, ("active=" + (active ? 1 : 0)
-                + "\npid=42\ngame_pid=" + pid + "\naim=1\njump=1\nsprint=1\nno_jump_delay=1\nupdated_ms="
+                + "\npid=42\ngame_pid=" + pid + "\naim=1\njump=1\nsprint=1\nno_jump_delay=1\nmodules=65\nupdated_ms="
                 + System.currentTimeMillis() + "\n")
                 .getBytes(StandardCharsets.UTF_8));
         for (int retry = 0; ; retry++) {
@@ -347,8 +354,8 @@ abstract class pk {
 abstract class pr extends pk {
     public int au;
     public volatile int bn;
-    public boolean blind;
-    public boolean a(pe potion) { return blind; }
+    public boolean blind, nausea;
+    public boolean a(pe potion) { return potion == pe.q ? blind : nausea; }
     public boolean alive = true;
     pr(int id) { super(id); }
     public boolean ai() { return alive; }
@@ -371,17 +378,19 @@ abstract class wn extends pr {
 }
 
 final class bew extends wn {
+    public float bH, bI;
+    public boolean ak;
     public beu b = new beu();
     public boolean av() { return b.d; }
     bew(int id) { super(id); }
 }
 final class beu { public float b; public boolean d; }
-final class pe { public static final pe q = new pe(); }
+final class pe { public static final pe q = new pe(), k = new pe(); }
 final class xg { public int level = 20; public int a() { return level; } }
 final class bde extends wn { bde(int id) { super(id); } }
 class adm { public final List<wn> j = new ArrayList<wn>(); }
 final class bdb extends adm {}
 final class wl { public boolean b, c; }
-final class avh { public avb ai = new avb(), ac = new avb(), ad = new avb(), ae = new avb(); }
+final class avh { public float aJ = 0.6f; public avb ai = new avb(), ac = new avb(), ad = new avb(), ae = new avb(); }
 final class avb { public boolean h; public boolean d() { return h; } }
 final class auh { public Kind a; public pk d; enum Kind { MISS, BLOCK, ENTITY } }

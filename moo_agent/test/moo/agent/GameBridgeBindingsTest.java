@@ -51,6 +51,19 @@ public final class GameBridgeBindingsTest {
             if (!movement.supportsSprint() || !movement.supportsNoJumpDelay()) {
                 throw new AssertionError("Vanilla movement layout changed");
             }
+            Class<?> options = member(bindingsType, bindings, "gameSettings").getType();
+            LocalModules local = new LocalModules(minecraft, player.getType(), options);
+            int expected = Integer.MAX_VALUE & ~2;
+            if (local.supported() != expected) {
+                throw new AssertionError("Optional 1.8.9 mappings differ by 0x"
+                        + Integer.toHexString(expected ^ local.supported()));
+            }
+            int privateOnly = LocalChest.CHEST_STEALER | InventoryTools.REFILL | InventoryTools.INV_MANAGER
+                    | LocalConsumables.AUTO_SOUP | LocalConsumables.AUTO_POT;
+            if (local.available() != (expected & ~privateOnly)) {
+                throw new AssertionError("Offline features offered without a private world");
+            }
+            System.out.println("Verified " + Integer.bitCount(expected) + " optional bindings");
             Method turn = methodMember(bindingsType, bindings, "turn");
             if (!"K".equals(height.getName()) || height.getType() != float.class
                     || !"a".equals(hitType.getName()) || !hitType.getType().isEnum()

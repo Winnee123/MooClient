@@ -17,6 +17,12 @@ public final class NativeSmokeMain {
             throw new AssertionError("Native context creation failed");
         }
         try {
+            byte[] hud = (System.currentTimeMillis() + "\nping,0,0,0,0,123\n")
+                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            if (MooNative.publishHud(context, hud) != 0 || MooNative.publishHud(context, new byte[4097]) >= 0
+                    || MooNative.publishHud(0L, hud) >= 0 || MooNative.publishHud(context, new byte[0]) != 0) {
+                throw new AssertionError("HUD publication or frame validation failed");
+            }
             int configured = MooNative.configure(context, 0, 90, 60, 30, 30, 0, 0);
             if (configured != 0) {
                 throw new AssertionError("Native configuration failed: " + configured);

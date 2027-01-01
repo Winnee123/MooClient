@@ -1,0 +1,159 @@
+package moo.agent;
+
+import java.util.UUID;
+
+public final class TargetRulesTest {
+    public static class Item {}
+    public static class Sword extends Item {}
+    public static class Axe extends Item {}
+    public static class Stack {
+        public int stackSize = 1;
+        Item item;
+        public Item getItem() { return item; }
+    }
+    public static class Living {
+        public int ticksExisted = 20;
+        UUID id = UUID.randomUUID();
+        String team;
+        public UUID getUniqueID() { return id; }
+        public boolean isOnSameTeam(Living other) {
+            return team != null && team.equalsIgnoreCase(other.team);
+        }
+    }
+    public static class Player extends Living {
+        public Object getTeam() { return team; }
+        Stack stack;
+        public Stack getHeldItem() { return stack; }
+    }
+    public static class Local extends Player {}
+    public static class Remote extends Player {}
+    public static class Key {
+        boolean down;
+        public boolean isKeyDown() { return down; }
+    }
+    public static class Settings {
+        public Key keyBindPickBlock = new Key();
+    }
+
+    private final Object world = new Object();
+    private final Local local = new Local();
+    private final Remote target = new Remote();
+    private final Settings options = new Settings();
+    private final TargetRules rules = new TargetRules(Local.class, Settings.class, Sword.class, Axe.class);
+
+    public static void main(String[] args) {
+        new TargetRulesTest().support();
+        new TargetRulesTest().teamsAndAge();
+        new TargetRulesTest().friends();
+        new TargetRulesTest().session();
+        new TargetRulesTest().weapons();
+        System.out.println("TargetRulesTest OK");
+    }
+
+    private void support() {
+        check(rules.supported() == 1920, "all four filters");
+        TargetRules missing = new TargetRules(Object.class, Object.class, Object.class);
+        check(missing.supported() == 0, "unknown mappings");
+        TargetRules partial = new TargetRules(Local.class, Object.class, Sword.class, String.class);
+        check(partial.supported() == (128 | 512), "unavailable weapon or key is isolated");
+    }
+
+    private void teamsAndAge() {
+        rules.tick(world, local, options, null, 128);
+        check(rules.eligible(local, target), "both unteamed");
+        check(!rules.eligible(local, local) && !rules.eligible(local, null), "self and null");
+        check(!rules.eligible(local, new Living()), "nonplayer");
+        local.team = "Blue";
+        target.team = "blue";
+        check(!rules.eligible(local, target), "native team comparison");
+        target.team = "red";
+        check(rules.eligible(local, target), "different team");
+        rules.tick(world, local, options, null, 512);
+        target.team = "Blue";
+        target.ticksExisted = 19;
+        check(!rules.eligible(local, target), "newly spawned");
+        target.ticksExisted = 20;
+        check(rules.eligible(local, target), "age boundary with team filter off");
+        target.id = null;
+        check(!rules.eligible(local, target), "missing UUID");
+        target.id = new UUID(0, 0);
+        check(!rules.eligible(local, target), "empty UUID");
+        rules.tick(world, local, options, null, 0);
+        check(rules.eligible(local, target), "disabled");
+    }
+
+    private void pick(Object player, boolean down) {
+        options.keyBindPickBlock.down = down;
+        rules.tick(world, local, options, player, 256);
+    }
+
+    private void friends() {
+        pick(target, true);
+        check(rules.pollNotice().isEmpty(), "already held at activation");
+        pick(target, false);
+        pick(null, true);
+        pick(target, true);
+        check(rules.eligible(local, target), "dragging onto a player");
+        for (Object invalid : new Object[]{new Living(), local, new Object()}) {
+            pick(null, false);
+            pick(invalid, true);
+            check(rules.pollNotice().isEmpty(), "invalid target");
+        }
+        pick(target, false);
+        options.keyBindPickBlock = new Key();
+        pick(target, true);
+        pick(target, true);
+        check(!rules.eligible(local, target), "held press toggles just once");
+        check("Friend added".equals(rules.pollNotice()) && rules.pollNotice().isEmpty(), "single notice");
+        Remote replacement = new Remote();
+        check(rules.eligible(local, replacement), "another player");
+        replacement.id = target.id;
+        check(!rules.eligible(local, replacement), "same UUID on replacement entity");
+        rules.tick(world, local, null, null, 0);
+        pick(replacement, true);
+        check(!rules.eligible(local, target), "pause preserves friends without retriggering");
+        pick(replacement, false);
+        pick(replacement, true);
+        check(rules.eligible(local, target), "fresh press removes friend");
+        check("Friend removed".equals(rules.pollNotice()), "removal notice");
+    }
+
+    private void session() {
+        pick(target, false);
+        pick(target, true);
+        rules.tick(new Object(), local, options, target, 256);
+        check(rules.eligible(local, target) && rules.pollNotice().isEmpty(), "world change");
+        pick(target, false);
+        pick(target, true);
+        rules.tick(null, null, null, null, 0);
+        pick(target, true);
+        check(rules.eligible(local, target) && rules.pollNotice().isEmpty(), "disconnect");
+        pick(target, false);
+        pick(target, true);
+        rules.release();
+        pick(target, true);
+        check(rules.eligible(local, target) && rules.pollNotice().isEmpty(), "explicit release");
+    }
+
+    private void weapons() {
+        rules.tick(world, local, options, null, 1024);
+        check(!rules.weaponAllowed(local), "empty hand");
+        local.stack = new Stack();
+        check(!rules.weaponAllowed(local), "missing item");
+        local.stack.item = new Sword();
+        check(rules.weaponAllowed(local), "sword");
+        local.stack.item = new Axe();
+        check(rules.weaponAllowed(local), "axe");
+        local.stack.stackSize = 0;
+        check(!rules.weaponAllowed(local), "empty stack");
+        local.stack.stackSize = 1;
+        local.stack.item = new Item();
+        check(!rules.weaponAllowed(local), "other item");
+        rules.tick(world, local, options, null, 0);
+        check(rules.weaponAllowed(local), "filter off");
+    }
+
+    private static void check(boolean result, String message) {
+        if (!result) throw new AssertionError(message);
+    }
+}

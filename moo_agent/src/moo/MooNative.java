@@ -24,6 +24,7 @@ public final class MooNative {
 
     public static native long create();
     public static native void destroy(long context);
+    public static native int publishHud(long context, byte[] frame);
     public static native int configure(long context, int mode, int fov, int range,
                                        int yawSpeed, int pitchSpeed, int reactionMs,
                                        int variationPercent);

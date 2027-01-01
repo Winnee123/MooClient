@@ -965,8 +965,12 @@ unsafe fn pintar_detalle(
             ),
             "jump_reset" => {}
             _ => {
-                let texto = if disponible {
+                let texto = if disponible || m.id == "no_hurt_cam" {
                     m.descripcion
+                } else if m.solo_local() && m.estado_puente() == "local only" {
+                    "requires a compatible private single-player world with LAN off"
+                } else if m.requiere_puente() && m.estado_puente() == "unavailable" {
+                    "this game version does not expose the required controls"
                 } else if m.requiere_puente() {
                     "requires the latest MooClient bridge in a loaded world"
                 } else {

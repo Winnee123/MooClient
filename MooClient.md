@@ -32,7 +32,7 @@ cerrar el juego y el launcher, volver a seleccionar MooClient y arrancar el
 juego de nuevo. Un fallo al preparar el perfil se muestra como aviso y no
 cierra el HUD.
 
-Aim Assist, Jump Reset, Sprint, No Jump Delay y Auto Clicker empiezan apagados
+Los controles del juego, los indicadores de mundo y Auto Clicker empiezan apagados
 cada vez que abres MooClient o reinicias el juego. El HUD guarda los ajustes y mantiene los interruptores
 en memoria. Si el puente es antiguo, aparece el aviso **Reinicia Lunar**.
 Cierra el juego y sal de Lunar desde la bandeja de Windows. Abre el EXE actualizado y selecciona
@@ -92,6 +92,13 @@ No Jump Delay. Si ves **update**, cierra también el launcher antes de volver
 a seleccionar MooClient. **Bridge off** indica que el HUD no ha recibido un
 estado compatible y reciente para la partida en primer plano.
 
+El protocolo 4 identifica las funciones adicionales de cada partida. Un módulo
+sin soporte no ofrece interruptor. El [catálogo completo](MODULES.md) indica
+qué funciones son locales, cuáles necesitan una partida y qué sigue pendiente.
+El HUD recibe una sola imagen de datos a la vez en memoria compartida. Descarta
+las indicaciones tras 300 ms sin actualización. Los marcadores se ocultan al
+abrir el menú, cambiar de ventana o perder la conexión.
+
 ## Estado de validación
 
 Pasaron las pruebas Rust, las llamadas JNI con Java 8 y con la JRE 17 de Lunar,
@@ -103,9 +110,9 @@ amortigua las correcciones pequeñas y mantiene el objetivo cuando dos jugadores
 están casi alineados. El puente aplica los giros mediante el método de cámara
 del juego, que mantiene sincronizadas las rotaciones actual y anterior usadas
 por el renderizado. Hay pruebas de estabilidad y del puente con un juego
-simulado; el usuario confirmó una mejora visual. Jump Reset saltó en Lunar,
+simulado. El usuario confirmó una mejora visual. Jump Reset saltó en Lunar,
 pero llegaba tarde. Ahora solo responde al daño detectado mientras el jugador
-está en el suelo; también reconoce otro golpe que renueva `hurtTime` antes de
+está en el suelo. También reconoce otro golpe que renueva `hurtTime` antes de
 llegar a cero. Las pruebas sintéticas cubren el arranque con ajustes antiguos,
 el cierre normal y el forzado. La simulación también verifica el giro
 inmediato, la carrera, la espera de salto y la pausa con un menú abierto.

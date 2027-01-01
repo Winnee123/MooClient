@@ -891,6 +891,7 @@ mod tests {
                 sprint: true,
                 no_jump_delay: true,
                 paused: false,
+                modules: None,
             }
         )));
         assert!(clic_abajo(&mut st, w, h, x, y).guardar);

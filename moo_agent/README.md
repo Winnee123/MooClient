@@ -41,6 +41,12 @@ se comprueban también las firmas JNI, un delta de cámara para un objetivo de
 prueba y una activación única de Jump Reset. Estas pruebas no verifican aún la
 ejecución dentro de Lunar.
 
+Después de compilar el agente, ejecuta `.\test\run-fake.ps1` desde
+`moo_agent` para probar cada adaptador con datos sintéticos en un directorio
+aislado. Si tienes instalado el JAR vanilla de Minecraft 1.8.9, puedes usar
+`.\test\run-bindings.ps1` para comprobar la resolución de campos y métodos
+sin iniciar el juego. Ambos scripts admiten `-JavaExe`.
+
 ## Ajustes y estado
 
 El agente lee `%APPDATA%\MooClient\config.json`. Para una prueba aislada se
@@ -51,12 +57,14 @@ activados. Lee los porcentajes `jump_reset_chance_pct`,
 `jump_reset_accuracy_min_pct` y `jump_reset_accuracy_max_pct` con valor
 predeterminado de 100.
 
-El protocolo 3 exige una señal reciente en
+El protocolo 4 exige una señal reciente en
 `%LOCALAPPDATA%\MooClient\session.status`. El HUD publica `active`, `pid`,
 `game_pid`, `aim`, `jump` y `updated_ms` cada 250 ms mientras haya módulos
 activos y el juego tenga el foco. Cuando se activa un módulo de movimiento
 se incluyen los dos campos `sprint` y `no_jump_delay` antes de `updated_ms`.
-Sin ellos se conserva el formato del protocolo 2. Cada ciclo comprueba los permisos y el PID
+El campo opcional `modules` contiene la máscara de funciones adicionales,
+en el orden de `EXTENSIONES` en `moo_core/src/modules.rs`. El HUD no
+envía este campo si la máscara es cero. Cada ciclo comprueba los permisos y el PID
 del juego. La señal se desactiva al cerrar el HUD y caduca a los 750 ms si
 se interrumpe. Para pruebas aisladas se puede usar `-Dmooclient.session=<ruta-absoluta>`.
 
@@ -68,6 +76,14 @@ abrir una pantalla o perder el foco. El campo `movement` usa el bit 0 para
 Sprint y el bit 1 para No Jump Delay. Para confirmar un giro comprueba que
 aumente `aim_applied`. Los estados `error_mapping_or_schedule` y `error_tick` desactivan
 el puente.
+
+En `bridge.status`, el protocolo 4 requiere el campo `modules` incluso
+cuando no se detecta ninguna función adicional. La máscara de la sesión
+se cruza con las funciones disponibles en ese momento. En una pantalla
+abierta solo se aceptan permisos de inventario y cada acción vuelve a
+comprobar la clase de pantalla. El agente publica los marcadores por JNI
+en un búfer de Windows asociado al PID, sin escribir listas de entidades en
+el disco. La [guía de módulos](../MODULES.md) recoge los límites por función.
 
 La carga del agente, la resolución de clases y el giro de Aim Assist se han
 observado en Lunar 1.8.9. Jump Reset también produjo saltos en una partida,

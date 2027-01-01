@@ -9,7 +9,7 @@ use std::{
 const MAX_STATUS_BYTES: u64 = 4096;
 const MAX_AGE_MS: u64 = 10_000;
 
-fn epoch_ms() -> u64 {
+pub(crate) fn epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -23,6 +23,7 @@ pub(crate) struct Features {
     pub sprint: bool,
     pub no_jump_delay: bool,
     pub paused: bool,
+    pub modules: Option<u32>,
 }
 
 fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> {
@@ -32,6 +33,7 @@ fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> 
     let (mut state, mut pid, mut updated_ms, mut world_ticks) = (None, None, None, None);
     let mut protocol = None;
     let mut movement = None;
+    let mut modules = None;
     let (mut aim_applied, mut jump_applied) = (None, None);
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
@@ -39,6 +41,14 @@ fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> 
         };
         match key {
             "protocol" if protocol.is_none() => protocol = Some(value),
+            "modules" if modules.is_none() => {
+                modules = Some(
+                    value
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|v| *v <= i32::MAX as u32)?,
+                )
+            }
             "movement" if movement.is_none() => movement = Some(value.parse::<u8>().ok()?),
             "state" if state.is_none() => state = Some(value),
             "pid" if pid.is_none() => {
@@ -78,13 +88,18 @@ fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> 
         return None;
     };
     let features = match (protocol, movement) {
-        (Some("2"), None) => Features::default(),
-        (Some("3"), Some(flags @ 0..=3)) => Features {
-            silent: true,
-            sprint: flags & 1 != 0,
-            no_jump_delay: flags & 2 != 0,
-            paused: state == Some("paused"),
-        },
+        (Some("2"), None) if modules.is_none() => Features::default(),
+        (Some(version @ ("3" | "4")), Some(flags @ 0..=3))
+            if (version == "4") == modules.is_some() =>
+        {
+            Features {
+                modules,
+                silent: true,
+                sprint: flags & 1 != 0,
+                no_jump_delay: flags & 2 != 0,
+                paused: state == Some("paused"),
+            }
+        }
         _ => return None,
     };
     ((state == Some("ready") || features.paused)
@@ -147,6 +162,7 @@ pub(crate) fn report(pid: u32) -> Report {
 pub(crate) struct Permissions {
     pub aim: bool,
     pub jump: bool,
+    pub modules: u32,
     pub sprint: bool,
     pub no_jump_delay: bool,
 }
@@ -194,9 +210,10 @@ impl HudSession {
             jump,
             sprint,
             no_jump_delay,
+            modules,
         } = permissions;
         // Sin opciones de movimiento, conserva el formato que acepta el agente v2.
-        let extra = if sprint || no_jump_delay {
+        let mut extra = if sprint || no_jump_delay {
             format!(
                 "sprint={}\nno_jump_delay={}\n",
                 u8::from(sprint),
@@ -205,6 +222,9 @@ impl HudSession {
         } else {
             String::new()
         };
+        if modules != 0 {
+            extra.push_str(&format!("modules={modules}\n"));
+        }
         super::escribir_archivo(
             path,
             &format!(
@@ -324,8 +344,22 @@ mod tests {
                 sprint: true,
                 no_jump_delay: false,
                 paused: false,
+                modules: None,
             })
         );
+        let v4 = v3.replace("protocol=3", "protocol=4\nmodules=67108865");
+        assert_eq!(
+            capabilities(&v4, 1234, 10001).unwrap().modules,
+            Some(67108865)
+        );
+        for bad in [
+            v3.replace("protocol=3", "protocol=4"),
+            format!("{v4}modules=0\n"),
+            format!("{v3}modules=1\n"),
+            v4.replace("67108865", "2147483648"),
+        ] {
+            assert!(capabilities(&bad, 1234, 10001).is_none());
+        }
         let paused = v3.replace("state=ready", "state=paused");
         assert!(capabilities(&paused, 1234, 10001).unwrap().paused);
         assert!(capabilities(&paused, 1234, 21001).is_none());
@@ -383,6 +417,17 @@ mod tests {
         let signal = fs::read_to_string(&path).unwrap();
         assert!(signal.starts_with("active=1\n"));
         assert!(signal.contains("aim=0\njump=0\nsprint=1\nno_jump_delay=1\nupdated_ms="));
+        hud.publish(
+            123,
+            Permissions {
+                modules: (1 << 30) | 1,
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+        let modules = fs::read_to_string(&path).unwrap();
+        assert!(modules.contains("aim=0\njump=0\nmodules=1073741825\nupdated_ms="));
         drop(hud);
         assert!(fs::read_to_string(&path).unwrap().starts_with("active=0\n"));
         let mut newer = HudSession {

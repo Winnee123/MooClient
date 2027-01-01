@@ -16,7 +16,7 @@ const AGENT_JAR: &[u8] = &[];
 
 const MAX_STATUS_BYTES: u64 = 4096;
 const HEARTBEAT_MAX_AGE_MS: u64 = 10_000;
-const BRIDGE_PROTOCOL: u32 = 3;
+const BRIDGE_PROTOCOL: u32 = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BridgeState {
@@ -61,6 +61,7 @@ impl BridgeStatus {
     pub fn parse(text: &str) -> Option<Self> {
         let mut protocol = None;
         let mut movement = None;
+        let mut modules = None;
         let mut state = None;
         let mut pid = None;
         let mut updated_ms = None;
@@ -72,6 +73,14 @@ impl BridgeStatus {
             match key {
                 "protocol" if protocol.is_none() => {
                     protocol = Some(value.parse::<u32>().ok().filter(|&version| version > 0)?)
+                }
+                "modules" if modules.is_none() => {
+                    modules = Some(
+                        value
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|v| *v <= i32::MAX as u32)?,
+                    )
                 }
                 "movement" if movement.is_none() => {
                     movement = Some(value.parse::<u8>().ok().filter(|&flags| flags <= 3)?)
@@ -87,7 +96,9 @@ impl BridgeStatus {
                 _ => return None,
             }
         }
-        if (protocol == Some(BRIDGE_PROTOCOL)) != movement.is_some() {
+        if matches!(protocol, Some(3 | 4)) != movement.is_some()
+            || (protocol == Some(4)) != modules.is_some()
+        {
             return None;
         }
         Some(Self {
@@ -207,9 +218,9 @@ mod tests {
 
     #[test]
     fn parses_ready_heartbeat_and_rejects_stale_or_incomplete() {
-        let text = format!("protocol=3\nmovement=3\n{LEGACY}");
+        let text = format!("protocol=4\nmovement=3\nmodules=65\n{LEGACY}");
         let status = BridgeStatus::parse(&text).unwrap();
-        assert_eq!(status.protocol, 3);
+        assert_eq!(status.protocol, 4);
         assert!(!status.outdated(1005, &[42]));
         assert_eq!(status.aim_applied, 2);
         assert!(status.ready_since(900, 1005, &[42]));
@@ -252,7 +263,14 @@ mod tests {
         assert!(previous.outdated(1005, &[42]));
         assert!(BridgeStatus::parse(&format!("protocol=3\n{LEGACY}")).is_none());
         assert!(BridgeStatus::parse(&format!("protocol=3\nmovement=4\n{LEGACY}")).is_none());
-        let future = BridgeStatus::parse(&format!("protocol=4\n{LEGACY}")).unwrap();
+        assert!(BridgeStatus::parse(&format!("protocol=4\nmovement=3\n{LEGACY}")).is_none());
+        assert!(
+            BridgeStatus::parse(&format!("protocol=3\nmovement=3\n{LEGACY}"))
+                .unwrap()
+                .protocol
+                < BRIDGE_PROTOCOL
+        );
+        let future = BridgeStatus::parse(&format!("protocol=5\n{LEGACY}")).unwrap();
         assert!(!future.ready_since(900, 1005, &[42]));
         assert!(!future.outdated(1005, &[42]));
     }

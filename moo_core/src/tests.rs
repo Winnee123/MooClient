@@ -19,6 +19,7 @@ fn prueba(nombre: &str) -> App {
     App {
         st,
         session: bridge::HudSession::default(),
+        scene: visible::Screen::default(),
         game_pid: None,
         conoce_estado_juego: false,
         dir,
@@ -39,6 +40,7 @@ fn reiniciar_lunar_con_el_hud_abierto_desactiva_ambos_modulos() {
         sprint: true,
         no_jump_delay: true,
         paused: false,
+        modules: None,
     });
     app.actualizar_partida(123, features);
     let aim = indice_por_id("aim_assist").unwrap();
@@ -121,7 +123,7 @@ fn no_abre_dos_ventanas_que_puedan_enviar_clics() {
 fn guardar_hud_no_deja_ordenes_activas_para_el_agente_anterior() {
     let mut app = prueba("session-settings");
     let ruta = app.dir.join("config.json");
-    escribir_archivo(&ruta, r#"{"mod_aim_assist":true,"mod_jump_reset":true,"mod_auto_clicker":true,"mod_sprint":true,"mod_no_jump_delay":true,"other":42}"#).unwrap();
+    escribir_archivo(&ruta, r#"{"mod_aim_assist":true,"mod_jump_reset":true,"mod_auto_clicker":true,"mod_sprint":true,"mod_no_jump_delay":true,"mod_fullbright":true,"mod_auto_pot":true,"other":42}"#).unwrap();
     desarmar_config_anterior(&ruta).unwrap();
     let migrated: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&ruta).unwrap()).unwrap();
@@ -132,10 +134,19 @@ fn guardar_hud_no_deja_ordenes_activas_para_el_agente_anterior() {
         assert_eq!(migrated[format!("mod_{id}")], false);
         app.st.config.modulos[indice_por_id(id).unwrap()] = true;
     }
+    for id in ["fullbright", "auto_pot"] {
+        assert_eq!(migrated[format!("mod_{id}")], false);
+    }
+    for &id in modules::EXTENSIONES {
+        app.st.config.modulos[indice_por_id(id).unwrap()] = true;
+    }
     app.st.config.aim_human.fov_grados = 31;
     app.guardar();
     let saved = Config::parsear(&fs::read_to_string(&ruta).unwrap());
-    for id in MODULOS_DE_SESION {
+    for id in MODULOS_DE_SESION
+        .into_iter()
+        .chain(modules::EXTENSIONES.iter().copied())
+    {
         assert!(!saved.modulos[indice_por_id(id).unwrap()]);
         assert!(app.st.config.modulos[indice_por_id(id).unwrap()]);
     }
@@ -269,8 +280,136 @@ fn boton_importar_usa_el_perfil_elegido_y_el_overlay_es_arraylist() {
 }
 
 #[test]
+fn permisos_de_extension_dependen_del_juego_y_la_pantalla() {
+    let mut app = prueba("capabilities");
+    let all = Some(bridge::Features {
+        modules: Some(i32::MAX as u32),
+        ..Default::default()
+    });
+    app.actualizar_partida(101, all);
+    for (i, &id) in modules::EXTENSIONES.iter().enumerate() {
+        let index = indice_por_id(id).unwrap();
+        assert!(app.st.config.alternar_modulo(index), "{id}");
+        assert_eq!(modules::activas(&app.st.config, false), (1 << (i + 1)) - 1);
+    }
+    assert_eq!(modules::activas(&app.st.config, true), 0xf << 15);
+    app.actualizar_partida(101, Some(bridge::Features::default()));
+    assert_eq!(modules::activas(&app.st.config, false), 0);
+    app.actualizar_partida(101, all);
+    for id in [
+        "refill",
+        "inv_manager",
+        "auto_pot",
+        "auto_soup",
+        "chest_stealer",
+    ] {
+        assert!(!app.st.config.activo(id));
+    }
+    assert!(app.st.config.activo("fullbright"));
+    app.actualizar_partida(102, all);
+    assert_eq!(modules::activas(&app.st.config, false), 0);
+    modules::actualizar_puente(None);
+}
+
+#[test]
+fn avisos_de_teclado_y_menu_respetan_notifications() {
+    let mut app = prueba("notifications");
+    let i = indice_por_id("auto_clicker").unwrap();
+    let n = indice_por_id("notifications").unwrap();
+    app.st.config.modulos[n] = true;
+    for state in [true, false] {
+        app.st.config.modulos[i] = state;
+        app.avisar_cambio_modulo(i);
+        assert!(app
+            .aviso
+            .take()
+            .unwrap()
+            .0
+            .ends_with(if state { "enabled" } else { "disabled" }));
+    }
+    app.st.config.modulos[n] = false;
+    app.avisar_cambio_modulo(i);
+    assert!(app.aviso.is_none());
+}
+
+#[test]
+fn las_69_filas_respetan_las_capacidades_de_la_partida() {
+    let mut app = prueba("runtime-ui");
+    let features = bridge::Features {
+        silent: true,
+        sprint: true,
+        no_jump_delay: true,
+        paused: false,
+        modules: Some((i32::MAX as u32) & !2),
+    };
+    let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
+    let mut imgui = ImguiRenderer::new().unwrap();
+    for loaded in [true, false] {
+        modules::actualizar_puente(loaded.then_some(features));
+        for (w, h) in [(320, 320), (854, 480), (1280, 720)] {
+            let mut checked = std::collections::HashSet::new();
+            let panel = layout_panel(w, h);
+            for tab in Categoria::TODAS
+                .into_iter()
+                .filter(|t| *t != Categoria::Hud)
+            {
+                let page = |offset| {
+                    layout_modulos_pagina(&panel, tab, offset, None, &app.st.config, false)
+                };
+                let max = page(0).max_scroll;
+                for offset in (0..=max)
+                    .step_by(PASO_MODULO as usize)
+                    .chain(std::iter::once(max))
+                {
+                    let menu = page(offset);
+                    for row in &menu.filas {
+                        let i = row.indice;
+                        let toggle = grafico::caja_interruptor(row.caja);
+                        let (x, y) = ((toggle.l + toggle.r) / 2, (toggle.t + toggle.b) / 2);
+                        if !menu.area_lista.contiene(x, y) {
+                            continue;
+                        }
+                        let hit = panel::hit_test_menu(
+                            w,
+                            h,
+                            tab,
+                            offset,
+                            None,
+                            &app.st.config,
+                            false,
+                            x,
+                            y,
+                        );
+                        let expected =
+                            if MODULOS[i].id != "gui" && app.st.config.modulo_disponible(i) {
+                                Hover::InterruptorModulo(i)
+                            } else {
+                                Hover::Modulo(i)
+                            };
+                        assert_eq!(hit, Some(expected), "{} at {w}x{h}", MODULOS[i].id);
+                        checked.insert(i);
+                    }
+                }
+            }
+            assert_eq!(checked.len(), MODULOS.len());
+        }
+        if let Some(dir) = std::env::var_os("MOO_GUI_PREVIEW").map(PathBuf::from) {
+            fs::create_dir_all(&dir).unwrap();
+            app.st.pestana = Categoria::Visual;
+            let image = render_gui(&app, &mut imgui);
+            guardar_bmp_gui(
+                &dir.join(format!("visuals-ready-{loaded}.bmp")),
+                &image,
+                854,
+                480,
+            );
+        }
+    }
+}
+
+#[test]
 fn compatibilidad_del_catalogo_y_controles() {
-    let mut totales = [0; 2];
+    let mut totales = [0; 3];
     for m in &MODULOS {
         totales[m.motor() as usize] += 1;
         if m.motor() != Motor::Pendiente {
@@ -281,7 +420,14 @@ fn compatibilidad_del_catalogo_y_controles() {
             );
         }
     }
-    assert_eq!(totales, [45, 23]);
+    assert_eq!(
+        totales,
+        [
+            5,
+            MODULOS.len() - 9 - modules::EXTENSIONES.len(),
+            4 + modules::EXTENSIONES.len()
+        ]
+    );
     for (w, h) in [(320, 320), (410, 390), (640, 430), (854, 480), (1280, 720)] {
         let lp = layout_panel(w, h);
         let mp = layout_modulos_pagina(
@@ -637,6 +783,27 @@ fn el_aro_se_mueve_al_arrastrar_cada_extremo_del_rango() {
             "{extremo}: solo cambiaron {cambios} píxeles del aro"
         );
     }
+}
+
+#[test]
+fn los_indicadores_se_ocultan_al_abrir_el_menu() {
+    let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
+    let mut imgui = ImguiRenderer::new().unwrap();
+    let mut app = prueba("hud-markers");
+    app.st.menu_abierto = false;
+    let clean = render_gui(&app, &mut imgui);
+    let rows="player,3200,4800,600,3400,Example\npoint,4300,4700,0,0,0\npoint,4500,4400,0,0,0\npoint,4700,4200,0,0,0\nitem,5700,6800,300,500,Apple\nprojectile,6120,3200,0,0,Incoming\nblock,5000,5600,650,1000,Stone  3.5 m\nchest,7400,5400,650,1000,Chest  4.5 m\nping,0,0,0,0,70\n";
+    app.scene = visible::Screen::sample(rows);
+    let preview = render_gui(&app, &mut imgui);
+    assert!(clean != preview);
+    if let Some(dir) = std::env::var_os("MOO_GUI_PREVIEW").map(PathBuf::from) {
+        fs::create_dir_all(&dir).unwrap();
+        guardar_bmp_gui(&dir.join("hud-markers.bmp"), &preview, 854, 480);
+    }
+    app.st.menu_abierto = true;
+    let with_menu = render_gui(&app, &mut imgui);
+    app.scene = visible::Screen::default();
+    assert!(with_menu == render_gui(&app, &mut imgui));
 }
 
 fn render_gui(app: &App, imgui: &mut ImguiRenderer) -> Vec<u8> {
