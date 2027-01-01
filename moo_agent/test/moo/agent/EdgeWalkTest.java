@@ -14,7 +14,9 @@ public final class EdgeWalkTest {
     }
     static final class World {
         double floor = -1;
+        boolean unavailable;
         List<Box> getCollisionBoxes(Box box) {
+            if (unavailable) throw new IllegalStateException("changing floor");
             return box.minZ < 0 || box.bottom < floor
                     ? Collections.singletonList(box) : Collections.emptyList();
         }
@@ -38,8 +40,12 @@ public final class EdgeWalkTest {
     static final class ItemBlock {}
     static final class Stack {
         int stackSize = 5;
+        boolean unavailable;
         Object item;
-        Object getItem() { return item; }
+        Object getItem() {
+            if (unavailable) throw new IllegalStateException("changing stack");
+            return item;
+        }
     }
     static final class Player {
         Object ridingEntity;
@@ -115,6 +121,40 @@ public final class EdgeWalkTest {
         s.keyBindUseItem.pressed = true;
         edge.tick(mc, player, s, 32);
         check(key.pressed, "Bridge Assist with a block");
+        player.held.unavailable = true;
+        edge.tick(mc, player, s, 32);
+        check(!key.pressed && edge.supported() == 48, "A transient stack error disabled Bridge Assist");
+        player.held.unavailable = false;
+        edge.tick(mc, player, s, 32);
+        check(key.pressed, "Failed to resume after a stack change");
+        mc.theWorld.unavailable = true;
+        edge.tick(mc, player, s, 32);
+        check(!key.pressed && edge.supported() == 48, "A temporary collision error disabled both modules");
+        mc.theWorld.unavailable = false;
+        edge.tick(mc, player, s, 32);
+        check(key.pressed, "Failed to resume after a collision error");
+        key.pressed = false;
+        edge.tick(mc, player, s, 32);
+        edge.tick(mc, player, s, 32);
+        check(!key.pressed, "External cancellation was immediately overridden");
+        key.pressed = true;
+        s.keyBindUseItem.pressed = false;
+        edge.tick(mc, player, s, 32);
+        check(key.pressed, "Cleared a toggle after relinquishing ownership");
+        key.pressed = false;
+        s.keyBindUseItem.pressed = true;
+        edge.tick(mc, player, s, 32);
+        check(key.pressed, "New approach did not rearm Bridge Assist");
+        key.manual = true;
+        edge.tick(mc, player, s, 32);
+        key.manual = key.pressed = false;
+        edge.tick(mc, player, s, 32);
+        check(!key.pressed, "Pressing and releasing sneak was ignored");
+        s.keyBindBack.pressed = false;
+        edge.tick(mc, player, s, 32);
+        s.keyBindBack.pressed = true;
+        edge.tick(mc, player, s, 32);
+        check(key.pressed, "Resuming movement did not rearm Bridge Assist");
         mc.currentScreen = new Object();
         edge.tick(mc, player, s, 32);
         check(!key.pressed, "Menu kept sneak held");

@@ -75,8 +75,23 @@ public final class InventoryWalkTest {
         check(forward.pressed, "Pre-existing input was released");
         forward.input(false);
 
+        forward.manual = true;
+        control.tick(game, player, settings, game.currentScreen, inventory);
+        check(forward.pressed, "No movement before closing inventory");
         game.currentScreen = null;
         game.inGameHasFocus = true;
+        control.tick(game, player, settings, null, inventory);
+        check(forward.pressed, "Closing inventory cancelled a held direction");
+        forward.input(false);
+        game.currentScreen = new Inventory();
+        forward.manual = true;
+        control.tick(game, player, settings, game.currentScreen, inventory);
+        Window.focused = false;
+        game.currentScreen = null;
+        control.tick(game, player, settings, null, inventory);
+        check(!forward.pressed, "Handed off movement to an unfocused game");
+        Window.focused = true;
+        forward.input(false);
         right.code = 32;
         right.input(false);
         left.input(true);

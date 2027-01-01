@@ -267,6 +267,62 @@ impl Screen {
         })
     }
 
+    /// Debug reports the current frame before range, name and style filters.
+    /// Only fixed state names and aggregate counts can reach the overlay.
+    pub(crate) fn resumen(&self) -> String {
+        if self.mask & VISUALS == 0 {
+            return "visuals off".to_owned();
+        }
+        let state = match self.status() {
+            None => return "no signal".to_owned(),
+            Some(
+                s @ ("ok" | "camera" | "projection" | "entities" | "blocks" | "path" | "ping"),
+            ) => s,
+            Some(_) => "unknown",
+        };
+        let (mut players, mut blocks, mut other) = (0, 0, 0);
+        for row in self.frame.lines().take(MAX_ROWS).filter_map(parse) {
+            match row.kind {
+                "player" => players += 1,
+                "block" => blocks += 1,
+                "item" | "mob" | "animal" | "chest" | "projectile" | "point" => other += 1,
+                _ => {}
+            }
+        }
+        if state == "ok" && players + blocks + other == 0 {
+            "ok · empty scene".to_owned()
+        } else {
+            format!("{state} · players {players} · blocks {blocks} · other {other}")
+        }
+    }
+
+    fn ping_caption(&self, rows: &[Option<Row<'_>>]) -> Option<String> {
+        if self.mask & modules::extension("ping_fix") == 0
+            || self.received.is_some_and(|ts| ts.elapsed() > MAX_AGE)
+        {
+            return None;
+        }
+        // No tab-list entry is common immediately after joining. A fresh
+        // status record distinguishes that case from an absent publisher.
+        let mut status = false;
+        let mut ping = None;
+        let mut repeated = false;
+        for row in rows.iter().flatten().filter(|row| row.dims == [0; 4]) {
+            match row.kind {
+                "status" if !row.label.is_empty() => status = true,
+                "ping" => repeated |= ping.replace(row.label).is_some(),
+                _ => {}
+            }
+        }
+        if let Some(ms) = ping
+            .and_then(number)
+            .filter(|ms| !repeated && *ms <= i32::MAX as u32)
+        {
+            return Some(format!("{ms} ms"));
+        }
+        status.then(|| "ping —".to_owned())
+    }
+
     pub(crate) fn preview(id: &str) -> Self {
         let rows = match id {
             "name_tags" => {
@@ -366,8 +422,21 @@ impl Screen {
         let color = |id| visible_color(settings.color(id, tema.acento));
         let size = |id, key, lo, hi| settings.get(id, key).clamp(lo, hi) as i32;
         let mut labels = Vec::new();
+        let mut layout = LabelLayout::new(w, h);
         let mut previous = None;
         let mut rows: Vec<_> = self.frame.lines().take(MAX_ROWS).map(parse).collect();
+        if let Some(caption) = self.ping_caption(&rows) {
+            let x = match settings.get("ping_fix", "position") {
+                1 => w / 2,
+                2 => 10,
+                _ => w - 10,
+            };
+            labels.push(Label::new(
+                Caja::nueva(x, h - 6, x, h - 6),
+                caption,
+                tema.acento_claro,
+            ));
+        }
         if self.mask & modules::extension("item_esp") != 0 && settings.on("item_esp", "group") {
             group_items(&mut rows, w, h, settings.get("item_esp", "range"));
         }
@@ -387,7 +456,7 @@ impl Screen {
             let [u, v, width, height] = row.dims;
             let (x, y) = ((u * w / 10000).min(w - 1), (v * h / 10000).min(h - 1));
             let (dx, dy) = ((width * w / 20000).max(4), (height * h / 20000).max(4));
-            let bounds = Caja::nueva(x - dx, y - dy, x + dx, y + dy);
+            let bounds = fit_marker(Caja::nueva(x - dx, y - dy, x + dx, y + dy), w, h);
             match row.kind {
                 "player" | "mob" | "animal" => {
                     let actor = match row.detail {
@@ -406,8 +475,9 @@ impl Screen {
                         let frame = if settings.on(id, "normal") {
                             bounds
                         } else {
-                            expand(bounds, 3)
+                            fit_marker(expand(bounds, 3), w, h)
                         };
+                        layout.markers.push(frame);
                         density(hdc, frame, tint, settings.get(id, "fill"));
                         if settings.on(id, "box") {
                             actor_frame(
@@ -419,7 +489,7 @@ impl Screen {
                             );
                         }
                         if settings.on(id, "health") && actor.maximum > 0 {
-                            health_bar(hdc, frame, actor);
+                            layout.markers.push(health_bar(hdc, frame, actor, w));
                         }
                         if name.is_none() && settings.on(id, "name") && !row.label.is_empty() {
                             let label = row.name(actor, settings.on(id, "display"));
@@ -435,9 +505,12 @@ impl Screen {
                     }
                     if player && active("pointers") {
                         let id = "pointers";
-                        let r = size(id, "size", 3, 12);
+                        let r = size(id, "size", 3, 12).min(h / 2 - 2);
                         let offset = (r + 5) * size(id, "radius", 25, 200) / 100;
-                        let y = (bounds.b + offset).min((h - r - 2).max(r));
+                        let x = x.clamp(r + 2, w - r - 2);
+                        let y = (bounds.b + offset).clamp(r + 2, h - r - 2);
+                        let pointer = Caja::nueva(x - r, y - r, x + r, y + r);
+                        layout.markers.push(pointer);
                         let mut tint = color(id);
                         if settings.on(id, "fade") {
                             if let Some(d) = row.distance {
@@ -464,11 +537,8 @@ impl Screen {
                             dot(hdc, x, y, r, tint);
                         }
                         if settings.on(id, "distance") && row.distance.is_some() {
-                            let mut tag = Label::new(
-                                Caja::nueva(x - r, y - r, x + r, y + r),
-                                distance_text("", row.distance),
-                                tint,
-                            );
+                            let mut tag =
+                                Label::new(pointer, distance_text("", row.distance), tint);
                             tag.below = true;
                             labels.push(tag);
                         }
@@ -531,9 +601,16 @@ impl Screen {
                     }
                     let style = settings.get(id, "style");
                     if style != 1 {
+                        layout.markers.push(bounds);
                         frame_box(hdc, bounds, tint, size(id, "width", 1, 4), false);
                         if highlight {
-                            dot(hdc, bounds.r, bounds.t, 4, rgb(250, 247, 211));
+                            dot(
+                                hdc,
+                                bounds.r.min(w - 6),
+                                bounds.t.max(6),
+                                4,
+                                rgb(250, 247, 211),
+                            );
                         }
                     }
                     if style != 2 && !label.is_empty() {
@@ -592,8 +669,12 @@ impl Screen {
                     {
                         continue;
                     }
-                    let r = size(id, "size", 3, 12);
-                    let y = (y - (r + 4) * size(id, "radius", 25, 200) / 100).max(r + 2);
+                    let r = size(id, "size", 3, 12).min(h / 2 - 2);
+                    let x = x.clamp(r + 2, w - r - 2);
+                    let y =
+                        (y - (r + 4) * size(id, "radius", 25, 200) / 100).clamp(r + 2, h - r - 2);
+                    let indicator = Caja::nueva(x - r, y - r, x + r, y + r);
+                    layout.markers.push(indicator);
                     let tint = if matches!(kind, "pearl" | "potion" | "fireball") {
                         visible_color(settings.color_for(id, "uncommon_color", tema.acento))
                     } else {
@@ -623,25 +704,7 @@ impl Screen {
                         base.to_owned()
                     };
                     if !label.is_empty() {
-                        labels.push(Label::new(
-                            Caja::nueva(x - r, y - r, x + r, y + r),
-                            label,
-                            tint,
-                        ));
-                    }
-                }
-                "ping" if self.mask & modules::extension("ping_fix") != 0 => {
-                    if let Ok(ms) = row.label.parse::<u32>() {
-                        let x = match settings.get("ping_fix", "position") {
-                            1 => w / 2,
-                            2 => 10,
-                            _ => w - 10,
-                        };
-                        labels.push(Label::new(
-                            Caja::nueva(x, h - 6, x, h - 6),
-                            format!("{ms} ms"),
-                            tema.acento_claro,
-                        ));
+                        labels.push(Label::new(indicator, label, tint));
                     }
                 }
                 "notice" if self.mask & modules::extension("friends") != 0 => {
@@ -655,8 +718,8 @@ impl Screen {
             }
         }
         if !labels.is_empty() {
-            let mut occupied = Vec::new();
             if self.pid != 0 {
+                let occupied = &mut layout.occupied;
                 let layout = hud::layout_hud(w, h, cfg);
                 if cfg.watermark {
                     occupied.push(layout.watermark);
@@ -673,7 +736,7 @@ impl Screen {
                 occupied.push(Caja::nueva(w / 2 - 8, h / 2 - 8, w / 2 + 8, h / 2 + 8));
             }
             for label in labels {
-                label.paint(hdc, w, h, &mut occupied);
+                label.paint(hdc, &mut layout);
             }
         }
         RestoreDC(hdc, saved);
@@ -1055,6 +1118,18 @@ fn expand(rect: Caja, margin: i32) -> Caja {
     )
 }
 
+// Keep the entire outline visible, including tiny markers whose minimum
+// on-screen size would otherwise push one of their edges off the viewport.
+fn fit_marker(rect: Caja, w: i32, h: i32) -> Caja {
+    let axis = |start: i32, end: i32, limit: i32| {
+        let start = start.clamp(2, limit - 10);
+        (start, end.clamp(start + 8, limit - 2))
+    };
+    let (l, r) = axis(rect.l, rect.r, w);
+    let (t, b) = axis(rect.t, rect.b, h);
+    Caja::nueva(l, t, r, b)
+}
+
 unsafe fn solid(hdc: HDC, rect: Caja, color: u32) {
     let brush = CreateSolidBrush(color);
     FillRect(hdc, &rect.rect(), brush);
@@ -1113,19 +1188,19 @@ unsafe fn density(hdc: HDC, rect: Caja, color: u32, percent: u32) {
     DeleteObject(brush);
 }
 
-unsafe fn health_bar(hdc: HDC, bounds: Caja, actor: Living<'_>) {
+unsafe fn health_bar(hdc: HDC, bounds: Caja, actor: Living<'_>, w: i32) -> Caja {
     let fraction = actor.hp.min(actor.maximum) as f64 / actor.maximum as f64;
     let height = (fraction * f64::from(bounds.alto())).round() as i32;
     let x = if bounds.l >= 7 {
         bounds.l - 6
-    } else {
+    } else if bounds.r + 7 <= w {
         bounds.r + 3
+    } else {
+        // Both outer edges are clipped by a close-up, so inset the strip.
+        bounds.l + 5
     };
-    solid(
-        hdc,
-        Caja::nueva(x - 1, bounds.t - 1, x + 4, bounds.b + 1),
-        INK,
-    );
+    let strip = Caja::nueva(x - 1, bounds.t - 1, x + 4, bounds.b + 1);
+    solid(hdc, strip, INK);
     if height > 0 {
         let tint = mezclar_ref(
             rgb(249, 80, 85),
@@ -1138,6 +1213,7 @@ unsafe fn health_bar(hdc: HDC, bounds: Caja, actor: Living<'_>) {
             tint,
         );
     }
+    strip
 }
 
 unsafe fn rounded(hdc: HDC, rect: Caja, tint: u32, width: i32, radius: i32) {
@@ -1283,22 +1359,42 @@ impl Label {
         }
     }
 
-    unsafe fn paint(&self, hdc: HDC, w: i32, h: i32, occupied: &mut Vec<Caja>) {
+    unsafe fn paint(&self, hdc: HDC, layout: &mut LabelLayout) {
+        if self.text.is_empty() {
+            return;
+        }
         let font = label_font(self.font);
         let old = SelectObject(hdc, font);
-        let mut width = 0;
+        // Main caption, equipment and effects. If a detail is dropped, its
+        // measured width must also stop reserving space in the layout.
+        let mut widths = [0; 3];
+        let mut lines = 0;
         let mut line_height = self.font;
-        for line in self.text.lines() {
+        for (line, width) in self.text.lines().zip(&mut widths) {
             let text = a_utf16(line);
             let mut extent = SIZE::default();
             GetTextExtentPoint32W(hdc, text.as_ptr(), (text.len() - 1) as i32, &mut extent);
-            width = width.max(extent.cx);
+            *width = extent.cx;
+            lines += 1;
             line_height = line_height.max(extent.cy);
         }
         SelectObject(hdc, old);
-        let height = line_height * (self.text.lines().count() as i32) + 6;
-        let bounds = place_label(self.bounds, width + 16, height, w, h, occupied, self.below);
-        occupied.push(bounds);
+        // A narrow preview or dense scene may only fit the main caption.
+        // Drop whole optional lines before ever writing over another label.
+        let bounds = loop {
+            let height = line_height * lines + 6;
+            if height <= layout.h - 4 || lines == 1 {
+                let width = widths[..lines as usize].iter().copied().max().unwrap_or(0);
+                if let Some(rect) = layout.place(self.bounds, width + 16, height, self.below) {
+                    break rect;
+                }
+            }
+            lines -= 1;
+            if lines == 0 {
+                return;
+            }
+        };
+        layout.occupied.push(expand(bounds, 1));
         let background = rgb(24, 25, 33);
         if self.opacity == 100 {
             pintar_relleno(hdc, bounds, 5, background, INK, 1);
@@ -1306,11 +1402,9 @@ impl Label {
             density(hdc, bounds, background, self.opacity);
         }
         let format = DT_CENTER | DT_END_ELLIPSIS;
-        for (i, line) in self.text.lines().enumerate() {
-            let top = bounds.t + 3 + i as i32 * line_height;
-            if i != 0 && top + line_height > bounds.b {
-                break;
-            }
+        let inset = ((bounds.alto() - line_height * lines) / 2).max(0);
+        for (i, line) in self.text.lines().take(lines as usize).enumerate() {
+            let top = bounds.t + inset + i as i32 * line_height;
             let caption = Caja::nueva(
                 bounds.l + 5,
                 top,
@@ -1339,46 +1433,91 @@ impl Label {
     }
 }
 
-fn place_label(
-    anchor: Caja,
-    width: i32,
-    height: i32,
+struct LabelLayout {
     w: i32,
     h: i32,
-    occupied: &[Caja],
-    prefer_below: bool,
-) -> Caja {
-    let width = width.min(w - 4);
-    let height = height.min(h - 4);
-    let x = ((anchor.l + anchor.r - width) / 2).clamp(2, w - width - 2);
-    let above = anchor.t - height - 4;
-    let below = anchor.b + 4;
-    let mut best = None;
-    for step in 0..4 {
-        let mut candidates = [above - step * (height + 3), below + step * (height + 3)];
-        if prefer_below {
-            candidates.swap(0, 1);
+    occupied: Vec<Caja>,
+    markers: Vec<Caja>,
+}
+
+impl LabelLayout {
+    fn new(w: i32, h: i32) -> Self {
+        Self {
+            w,
+            h,
+            occupied: Vec::new(),
+            markers: Vec::new(),
         }
-        for y in candidates {
-            let y = y.clamp(2, h - height - 2);
-            let rect = Caja::nueva(x, y, x + width, y + height);
-            let overlap: i64 = occupied
-                .iter()
-                .map(|c| {
+    }
+
+    fn place(&self, anchor: Caja, width: i32, height: i32, prefer_below: bool) -> Option<Caja> {
+        let width = width.min(self.w - 4);
+        let height = height.min(self.h - 4);
+        let center = (anchor.l + anchor.r - width) / 2;
+        if anchor.ancho() == 0 && anchor.alto() == 0 {
+            // Fixed HUD text stays in its selected column. Move above tall
+            // widgets such as Keystrokes instead of drifting to another side.
+            let x = center.clamp(2, self.w - width - 2);
+            let mut y = (anchor.t - height - 4).clamp(2, self.h - height - 2);
+            while y >= 2 {
+                let rect = Caja::nueva(x, y, x + width, y + height);
+                let top = self
+                    .occupied
+                    .iter()
+                    .filter(|c| rect.solapa(**c))
+                    .map(|c| c.t)
+                    .min();
+                match top {
+                    Some(top) => y = top - height - 3,
+                    None => return Some(rect),
+                }
+            }
+        }
+        let middle = (anchor.t + anchor.b - height) / 2;
+        let left = anchor.l - width - 4;
+        let right = anchor.r + 4;
+        let mut best = None;
+        // Labels and fixed HUD widgets must stay readable. Prefer empty
+        // space around visible markers, then the least covered area if a
+        // close-up fills the screen. Never search beyond the local cluster.
+        for step in 0..4 {
+            let delta = step * (height + 3);
+            let mut above = anchor.t - height - 4 - delta;
+            let mut below = anchor.b + 4 + delta;
+            if prefer_below {
+                std::mem::swap(&mut above, &mut below);
+            }
+            for (x, y) in [
+                (center, above),
+                (center, below),
+                (left, middle - delta),
+                (right, middle - delta),
+                (left, middle + delta),
+                (right, middle + delta),
+            ] {
+                let x = x.clamp(2, self.w - width - 2);
+                let y = y.clamp(2, self.h - height - 2);
+                let rect = Caja::nueva(x, y, x + width, y + height);
+                if self.occupied.iter().any(|c| rect.solapa(*c)) {
+                    continue;
+                }
+                let overlap = |c: Caja| {
                     let dx = (rect.r.min(c.r) - rect.l.max(c.l)).max(0);
                     let dy = (rect.b.min(c.b) - rect.t.max(c.t)).max(0);
                     i64::from(dx) * i64::from(dy)
-                })
-                .sum();
-            if overlap == 0 {
-                return rect;
-            }
-            if best.is_none_or(|(score, _)| overlap < score) {
-                best = Some((overlap, rect));
+                };
+                let score =
+                    overlap(anchor) + self.markers.iter().copied().map(overlap).sum::<i64>();
+                if score == 0 {
+                    return Some(rect);
+                }
+                if best.is_none_or(|(lowest, _)| score < lowest) {
+                    best = Some((score, rect));
+                }
             }
         }
+        best.map(|(_, rect)| rect)
     }
-    best.unwrap().1
 }
 
 struct Fonts([HFONT; 10]);
@@ -1810,28 +1949,169 @@ mod tests {
     }
 
     #[test]
+    fn summary_distinguishes_empty_off_and_stale_without_reporting_labels() {
+        assert_eq!(Screen::default().resumen(), "visuals off");
+        assert_eq!(Screen::sample("").resumen(), "no signal");
+        let mut screen = Screen::sample("status,0,0,0,0,ok\nping,0,0,0,0,75\n");
+        assert_eq!(screen.resumen(), "ok · empty scene");
+        screen.frame.push_str(concat!(
+            "player,3919,5800,792,4411,SamplePlayer,23,18|20|Display Sample Name|Helmet+Armor+Boots||0|\n",
+            "player,10001,1,1,1,Invalid\nblock,1,2,3,4,Stone\n",
+            "item,2,3,4,5,Sample Item\npoint,0,0,0,0,aim\nnotice,0,0,0,0,Private\n",
+        ));
+        assert_eq!(screen.resumen(), "ok · players 1 · blocks 1 · other 2");
+        screen.frame = "status,0,0,0,0,Private text\n".into();
+        assert_eq!(screen.resumen(), "unknown · players 0 · blocks 0 · other 0");
+        screen.frame = "status,0,0,0,0,projection\n".into();
+        assert_eq!(
+            screen.resumen(),
+            "projection · players 0 · blocks 0 · other 0"
+        );
+        screen.received = Some(Instant::now() - Duration::from_secs(1));
+        assert_eq!(screen.resumen(), "no signal");
+        screen.mask = modules::extension("friends");
+        assert_eq!(screen.resumen(), "visuals off");
+    }
+
+    #[test]
+    fn ping_placeholder_requires_a_fresh_frame_and_the_enabled_module() {
+        let caption = |screen: &Screen| {
+            let rows: Vec<_> = screen.frame.lines().take(MAX_ROWS).map(parse).collect();
+            screen.ping_caption(&rows)
+        };
+        for page in [Page::V4, Page::V5] {
+            let mut screen = Screen::sample("status,0,0,0,0,ok\n");
+            screen.page = page;
+            assert_eq!(caption(&screen).as_deref(), Some("ping —"));
+            for malformed in ["-1", "+17", "", "2147483648", "10.0"] {
+                screen.frame = format!("status,0,0,0,0,ping\nping,0,0,0,0,{malformed}\n");
+                assert_eq!(caption(&screen).as_deref(), Some("ping —"));
+            }
+            screen.frame = "status,0,0,0,0,ok\nping,0,0,0,0,43\nping,0,0,0,0,14\n".into();
+            assert_eq!(caption(&screen).as_deref(), Some("ping —"));
+            screen.frame = "status,0,0,0,0,ok\nping,0,0,0,0,0\n".into();
+            assert_eq!(caption(&screen).as_deref(), Some("0 ms"));
+            screen.frame = "ping,0,0,0,0,42\n".into();
+            assert_eq!(caption(&screen).as_deref(), Some("42 ms"));
+            screen.frame = "status,0,1,0,0,ok\nping,0,4,0,0,22\n".into();
+            assert!(caption(&screen).is_none());
+            screen.frame = "status,0,0,0,0,ok\n".into();
+            screen.mask = modules::extension("player_esp");
+            assert!(caption(&screen).is_none());
+            screen.mask = modules::extension("ping_fix");
+            screen.received = Some(Instant::now() - Duration::from_secs(1));
+            assert!(caption(&screen).is_none());
+        }
+        let mut layout = LabelLayout::new(854, 480);
+        layout.occupied.push(Caja::nueva(10, 325, 180, 470));
+        let left = layout
+            .place(Caja::nueva(10, 474, 10, 474), 72, 21, false)
+            .unwrap();
+        assert_eq!(left.l, 2);
+        assert!(left.b < 325);
+    }
+
+    #[test]
+    fn player_rows_accept_optional_fields_even_without_a_visible_name() {
+        // No renderer-approved name, but valid visible bounds and filtering bits.
+        for sample in [
+            "player,4250,5011,1500,4990,,33",
+            "player,4250,5011,1500,4990,,33,|||||||0",
+            "player,4250,5011,1500,4990,Alex,33,20|20|Alex||||",
+            "player,4250,5011,1500,4990,Alex,33,20|20|Alex|||||2",
+        ] {
+            let row = parse(sample).unwrap_or_else(|| panic!("{sample}"));
+            let actor = match row.detail {
+                Detail::Actor(actor) => actor,
+                Detail::Basic => Living::default(),
+                _ => panic!("wrong actor details"),
+            };
+            assert!(row.player_allowed(actor, &Config::default()));
+            if row.label.is_empty() {
+                assert!(row
+                    .name_tag(actor, &Config::default(), INK, Caja::default())
+                    .is_none());
+            }
+        }
+        assert!(parse("player,4250,5011,1500,4990,,33,|||||||9").is_none());
+    }
+
+    #[test]
     fn status_after_notice_and_48_markers_and_compact_labels() {
         let markers = "point,1,2,0,0,0\n".repeat(48);
         let frame = format!("notice,0,0,0,0,test\n{markers}status,0,0,0,0,projection\n");
         assert_eq!(Screen::sample(&frame).status(), Some("projection"));
         assert_eq!(Screen::sample(&markers).status(), None);
         let anchor = Caja::nueva(110, 80, 160, 140);
-        let first = place_label(anchor, 120, 23, 250, 200, &[], false);
-        let second = place_label(anchor, 120, 23, 250, 200, &[first], false);
+        let mut layout = LabelLayout::new(250, 200);
+        let first = layout.place(anchor, 120, 23, false).unwrap();
+        layout.occupied.push(first);
+        let second = layout.place(anchor, 120, 23, false).unwrap();
         assert!(!first.solapa(second));
-        let small = place_label(anchor, 180, 32, 60, 25, &[], false);
+        let small = LabelLayout::new(60, 25)
+            .place(anchor, 180, 32, false)
+            .unwrap();
         assert!(small.l >= 0 && small.r <= 60 && small.t >= 0 && small.b <= 25);
         assert_ne!(visible_color(rgb(255, 0, 255)), rgb(255, 0, 255));
     }
 
     #[test]
-    fn every_marker_preview_paints_without_a_game_or_bridge() {
+    fn labels_avoid_clipped_anchors_and_neighbouring_markers() {
+        let mut layout = LabelLayout::new(320, 180);
+        for (target, below) in [
+            (Caja::nueva(140, 2, 180, 75), false),
+            (Caja::nueva(140, 105, 180, 178), true),
+        ] {
+            let label = layout.place(target, 120, 23, below).unwrap();
+            assert!(!label.solapa(target));
+            assert_eq!((label.l + label.r) / 2, 160);
+        }
+        let target = Caja::nueva(141, 64, 179, 112);
+        let neighbour = Caja::nueva(117, 24, 183, 62);
+        layout.markers.push(neighbour);
+        let label = layout.place(target, 92, 20, false).unwrap();
+        assert!(label.t > target.b);
+        assert!(!label.solapa(neighbour));
+    }
+
+    #[test]
+    fn crowded_labels_use_both_sides_without_overwriting_each_other() {
+        let mut layout = LabelLayout::new(320, 130);
+        let target = Caja::nueva(142, 34, 178, 96);
+        // A widget above and the crosshair below leave only the sides free.
+        layout
+            .occupied
+            .extend([Caja::nueva(86, 0, 234, 30), Caja::nueva(82, 100, 238, 130)]);
+        for _ in 0..6 {
+            let tag = layout.place(target, 100, 20, false).unwrap();
+            assert!(tag.l >= 2 && tag.t >= 2 && tag.r <= 318 && tag.b <= 128);
+            assert!(!target.solapa(tag));
+            assert!(layout.occupied.iter().all(|other| !other.solapa(tag)));
+            layout.occupied.push(expand(tag, 1));
+        }
+        layout.occupied.push(Caja::nueva(0, 0, 320, 130));
+        assert!(layout.place(target, 100, 20, false).is_none());
+    }
+
+    #[test]
+    fn edge_markers_keep_a_visible_outline_and_minimum_size() {
+        for (w, h) in [(32, 24), (180, 68), (854, 480), (1920, 1080)] {
+            for (x, y) in [(0, 0), (0, h), (w, 0), (w, h)] {
+                let marker = fit_marker(Caja::nueva(x - 4, y - 4, x + 4, y + 4), w, h);
+                assert!(marker.l >= 2 && marker.r <= w - 2 && marker.t >= 2 && marker.b <= h - 2);
+                assert_eq!((marker.ancho(), marker.alto()), (8, 8));
+            }
+            let close = fit_marker(Caja::nueva(-8, -5, w + 8, h + 5), w, h);
+            assert_eq!(close, Caja::nueva(2, 2, w - 2, h - 2));
+        }
+    }
+
+    fn with_surface(w: i32, h: i32, draw: impl FnOnce(HDC, *mut u32, usize)) {
         use std::ptr::null_mut;
         use windows_sys::Win32::Graphics::Gdi::{
-            CreateCompatibleDC, CreateDIBSection, DeleteDC, GdiFlush, BITMAPINFO, BITMAPINFOHEADER,
-            BI_RGB, DIB_RGB_COLORS,
+            CreateCompatibleDC, CreateDIBSection, DeleteDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            DIB_RGB_COLORS,
         };
-        let (w, h) = (180, 68);
         let mut info = BITMAPINFO::default();
         info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
         info.bmiHeader.biWidth = w;
@@ -1839,8 +2119,6 @@ mod tests {
         info.bmiHeader.biPlanes = 1;
         info.bmiHeader.biBitCount = 32;
         info.bmiHeader.biCompression = BI_RGB;
-        let cfg = Config::default();
-        let palette = tema(cfg.acento);
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
             assert!(!dc.is_null());
@@ -1849,6 +2127,65 @@ mod tests {
             assert!(!image.is_null());
             let old = SelectObject(dc, image);
             let count = (w * h) as usize;
+            draw(dc, data.cast::<u32>(), count);
+            SelectObject(dc, old);
+            DeleteObject(image);
+            DeleteDC(dc);
+        }
+    }
+
+    #[test]
+    fn single_visible_v6_player_paints_both_wire_edges_and_health_at_720p() {
+        use windows_sys::Win32::Graphics::Gdi::GdiFlush;
+        let mut scene = Screen::sample(concat!(
+            "status,0,0,0,0,ok\n",
+            "player,3919,5800,792,4411,SamplePlayer,23,18|20|Display Sample Name|Helmet+Armor+Boots||0|\n"
+        ));
+        scene.pid = 123;
+        scene.mask = 137363456;
+        assert_eq!(scene.resumen(), "ok · players 1 · blocks 0 · other 0");
+        let cfg = Config::parsear(
+            r#"{"visual_player_esp_style":2,"visual_player_esp_box":1,"visual_player_esp_width":2,"visual_player_esp_health":1,"visual_player_esp_color":0,"visual_player_esp_range":64}"#,
+        );
+        let (w, h) = (1280, 720);
+        with_surface(w, h, |dc, data, count| unsafe {
+            // Paint over the actual window transparency key, not a black canvas.
+            for accent in [tema(cfg.acento).acento, rgb(255, 0, 255)] {
+                let mut palette = tema(cfg.acento);
+                palette.acento = accent;
+                std::slice::from_raw_parts_mut(data, count).fill(0xff00ff);
+                scene.draw(dc, w, h, &palette, &cfg);
+                GdiFlush();
+                let pixels = std::slice::from_raw_parts(data, count);
+                let pixel = |x: usize, y: usize| pixels[y * w as usize + x] & 0xffffff;
+                let tint = visible_color(accent).swap_bytes() >> 8;
+                assert_ne!(tint, 0xff00ff);
+                // Projected extents are x=451..551 and y=259..575. The
+                // schematic wireframe offsets the front face by 13 pixels.
+                for edge in [451, 551] {
+                    let rows = (259..575)
+                        .filter(|&y| (edge - 2..=edge + 2).any(|x| pixel(x, y) == tint))
+                        .count();
+                    assert!(rows > 270, "wire edge {edge} painted {rows} rows");
+                }
+                let health = (259..575)
+                    .filter(|&y| {
+                        let p = pixel(446, y);
+                        ((p >> 8) & 255) > (p & 255) && ((p >> 8) & 255) > (p >> 16)
+                    })
+                    .count();
+                assert_eq!(health, 284);
+            }
+        });
+    }
+
+    #[test]
+    fn every_marker_preview_paints_without_a_game_or_bridge() {
+        use windows_sys::Win32::Graphics::Gdi::GdiFlush;
+        let (w, h) = (180, 68);
+        let cfg = Config::default();
+        let palette = tema(cfg.acento);
+        with_surface(w, h, |dc, data, count| unsafe {
             std::ptr::write_bytes(data.cast::<u32>(), 0, count);
             density(dc, Caja::nueva(0, 0, 8, 8), rgb(255, 0, 0), 25);
             GdiFlush();
@@ -1858,6 +2195,50 @@ mod tests {
                 16
             );
             assert_eq!(pixels.iter().filter(|&&p| p != 0).count(), 16);
+            let mut compact = LabelLayout::new(w, h);
+            compact.occupied.push(Caja::nueva(90, 0, w, h));
+            let tag = Label::new(
+                Caja::nueva(32, 33, 42, 55),
+                "Alex\nLong equipment list too wide for this preview".to_owned(),
+                palette.acento,
+            );
+            tag.paint(dc, &mut compact);
+            assert_eq!(compact.occupied.len(), 2);
+            assert!(compact.occupied[1].r <= 90);
+            let strip = health_bar(
+                dc,
+                Caja::nueva(2, 2, w - 2, h - 2),
+                Living {
+                    hp: 20,
+                    maximum: 20,
+                    ..Living::default()
+                },
+                w,
+            );
+            assert!(strip.l >= 2 && strip.r <= w - 2);
+            GdiFlush();
+            let pixels = std::slice::from_raw_parts(data.cast::<u32>(), count);
+            let pixel = pixels[(35 * w + strip.l + 2) as usize];
+            assert_eq!(pixel & 0xffffff, 0x5bed90);
+            for (position, expected_third) in [(0, 2), (1, 1), (2, 0)] {
+                let mut ping_cfg = Config::default();
+                set(&mut ping_cfg, "ping_fix", "position", position);
+                let mut waiting = Screen::sample("status,0,0,0,0,ok\n");
+                waiting.mask = modules::extension("ping_fix");
+                std::ptr::write_bytes(data.cast::<u32>(), 0, count);
+                waiting.draw(dc, w, h, &palette, &ping_cfg);
+                GdiFlush();
+                let pixels = std::slice::from_raw_parts(data.cast::<u32>(), count);
+                let painted: Vec<_> = pixels
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| **p != 0)
+                    .map(|(i, _)| i % w as usize)
+                    .collect();
+                assert!(painted.len() > 40);
+                let center = painted.iter().sum::<usize>() / painted.len();
+                assert_eq!(center * 3 / w as usize, expected_third);
+            }
             let mut samples = Vec::<Vec<u32>>::new();
             for style in 0..5 {
                 std::ptr::write_bytes(data.cast::<u32>(), 0, count);
@@ -1915,9 +2296,6 @@ mod tests {
             assert!(std::slice::from_raw_parts(data.cast::<u32>(), count)
                 .iter()
                 .all(|&px| px == 0));
-            SelectObject(dc, old);
-            DeleteObject(image);
-            DeleteDC(dc);
-        }
+        });
     }
 }

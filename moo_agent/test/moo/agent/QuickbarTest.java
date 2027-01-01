@@ -65,7 +65,47 @@ public final class QuickbarTest {
         bar.tick(game, new Player(), 4, true, true, false);
         check(inv.currentItem == 1, "Switching player left the old selection behind");
         check(Arrays.equals(original, slots), "Inventory contents changed");
+        changingBlockAndStack();
         System.out.println("Quickbar selection, manual priority and restore tests passed");
+    }
+
+    private static void changingBlockAndStack() {
+        Game game = new Game();
+        Player player = new Player();
+        Quickbar bar = new Quickbar(Game.class, Player.class, Sword.class);
+        Inventory inv = player.inventory;
+        Stack[] slots = inv.mainInventory;
+        slots[0] = new Stack(new Item(), 1, false);
+        slots[1] = new Stack(new Item(), 1, true);
+        slots[2] = new Stack(new Item(), 4, true);
+        slots[2].unavailable = true;
+        bar.tick(game, player, 12, true, true, false);
+        check(inv.currentItem == 1 && bar.supported() == 12,
+                "A harvestable tool with hand speed should beat an unharvestable item");
+        game.theWorld.state.block.material.free = true;
+        bar.tick(game, player, 12, true, true, false);
+        check(inv.currentItem == 0, "Unnecessary selection on a block that accepts bare hands");
+        slots[2].unavailable = false;
+        bar.tick(game, player, 12, true, true, false);
+        check(inv.currentItem == 2, "A formerly unreadable stack was ignored");
+        game.theWorld.unavailable = true;
+        bar.tick(game, player, 12, true, true, false);
+        check(inv.currentItem == 0 && bar.supported() == 12, "Temporary target change disabled Auto Tool");
+        game.theWorld.unavailable = false;
+        bar.tick(game, player, 12, true, true, false);
+        check(inv.currentItem == 2, "Did not resume after the target changed");
+        game.theWorld.unavailable = true;
+        bar.tick(game, player, 12, true, true, false);
+        inv.currentItem = 1;
+        game.theWorld.unavailable = false;
+        bar.tick(game, player, 12, true, true, false);
+        bar.release();
+        check(inv.currentItem == 1, "Lost a manual switch during a target change");
+        inv.currentItem = 0;
+        game.theWorld.onRead = () -> inv.currentItem = 1;
+        bar.tick(game, player, 12, true, true, false);
+        bar.release();
+        check(inv.currentItem == 1, "Overwrote an external switch during block lookup");
     }
 
     private static void check(boolean condition, String message) {
@@ -83,7 +123,13 @@ public final class QuickbarTest {
     }
     public static final class World {
         final State state = new State();
-        public State getBlockState(Pos pos) { return state; }
+        boolean unavailable;
+        Runnable onRead;
+        public State getBlockState(Pos pos) {
+            if (unavailable) throw new IllegalStateException("changing block");
+            if (onRead != null) onRead.run();
+            return state;
+        }
     }
     public static final class Pos {}
     public static final class Hit { public Pos getBlockPos() { return new Pos(); } }
@@ -109,13 +155,17 @@ public final class QuickbarTest {
         final Item item;
         final float speed;
         final boolean harvest;
+        boolean unavailable;
         public int stackSize = 1, damage;
         Stack(Item item, float speed, boolean harvest) {
             this.item = item;
             this.speed = speed;
             this.harvest = harvest;
         }
-        public Item getItem() { return item; }
+        public Item getItem() {
+            if (unavailable) throw new IllegalStateException("changing stack");
+            return item;
+        }
         public boolean isItemStackDamageable() { return true; }
         public int getItemDamage() { return damage; }
         public int getMaxDamage() { return 100; }

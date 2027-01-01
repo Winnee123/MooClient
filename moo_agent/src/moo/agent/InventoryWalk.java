@@ -52,7 +52,10 @@ final class InventoryWalk {
                     next = enabled & INV_WALK;
                 }
             }
-            if (next != mode || owner != player || game != minecraft || options != settings) release();
+            boolean sameSession = owner == player && game == minecraft && options == settings;
+            if (next != mode || !sameSession) {
+                release(sameSession && mode == INV_WALK && screen == null);
+            }
             if (next == 0 || keys == null) return;
             mode = next;
             owner = player;
@@ -113,19 +116,29 @@ final class InventoryWalk {
     }
 
     void release() {
+        release(false);
+    }
+
+    private void release(boolean returningToPlay) {
         if (mode == 0) return;
         for (int i = 0; i < direction.length; i++) {
             if (!changed[i] || direction[i] == null) continue;
+            boolean preserve = false;
             try {
-                // Undo only the change we own. Never press a key on a menu or
-                // after focus loss, even if its last physical sample was down.
-                if (mode == INV_WALK) {
-                    keys.pressed.setBoolean(direction[i], false);
-                } else if (keys.screen.get(game) == null && keys.focus.getBoolean(game)
-                        && keys.active() && keys.physical(direction[i])) {
-                    keys.pressed.setBoolean(direction[i], true);
-                }
+                // Hand a still-held direction back to the game when the player
+                // closes inventory. Never create a fresh press on that transition.
+                preserve = (mode == NULL_MOVE || returningToPlay)
+                        && keys.screen.get(game) == null && keys.focus.getBoolean(game)
+                        && keys.movement[i].get(options) == direction[i]
+                        && keys.active() && keys.physical(direction[i])
+                        && (Boolean) keys.alive.invoke(owner) && !(Boolean) keys.spectator.invoke(owner);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                // An uncertain key state cannot be handed off.
+            }
+            try {
+                if (mode == INV_WALK && !preserve) keys.pressed.setBoolean(direction[i], false);
+                if (mode == NULL_MOVE && preserve) keys.pressed.setBoolean(direction[i], true);
+            } catch (IllegalAccessException | RuntimeException | LinkageError unavailable) {
                 // Still release all other keys when a single binding is unavailable.
             }
         }

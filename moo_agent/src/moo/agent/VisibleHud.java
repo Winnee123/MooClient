@@ -5,10 +5,16 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.UUID;
 
-/** Read-only first-person HUD samples. Call on the game thread. */
+/** Read-only local HUD samples. Call on the game thread. */
 final class VisibleHud {
     static final int NAME_TAGS = 1 << 20, PLAYER_ESP = 1 << 21, ITEM_ESP = 1 << 22;
     static final int INDICATORS = 1 << 23, POINTERS = 1 << 24, TRAJECTORIES = 1 << 25, PING_FIX = 1 << 26;
@@ -28,13 +34,17 @@ final class VisibleHud {
     }
 
     VisibleHud(Class<?> minecraft, Class<?> player, TargetRules rules) {
+        this(minecraft, player, rules, null);
+    }
+
+    VisibleHud(Class<?> minecraft, Class<?> player, TargetRules rules, Class<?> renderInfo) {
         try {
             ping = new Ping(player);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unsupported) {
             // The local latency cache isn't required for the scene.
         }
         try {
-            view = new View(minecraft, player);
+            view = new View(minecraft, player, renderInfo);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unsupported) {
             return;
         }
@@ -88,24 +98,26 @@ final class VisibleHud {
         }
         if ((enabled & ~PING_FIX) == 0) return rows.data.toString();
         Camera camera;
+        int perspective = -1;
         try {
-            if (!view.firstPerson(minecraft, player)) {
+            perspective = view.thirdPerson.getInt(view.settings.get(minecraft));
+            if (view.renderEntity.invoke(minecraft) != player || perspective < 0 || perspective > 2) {
                 status = "camera";
                 return rows.data.toString();
             }
-            camera = view.camera(minecraft, player);
+            camera = view.camera(minecraft, player, perspective);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
-            status = "projection";
+            status = perspective == 0 ? "projection" : "camera";
             return rows.data.toString();
         }
         if (camera == null) {
-            status = "projection";
+            status = perspective == 0 ? "projection" : "camera";
             return rows.data.toString();
         }
         Object target = null;
         if ((enabled & (BLOCK_ESP | CHEST_ESP)) != 0) {
             try {
-                target = blocks.target(view, camera, minecraft, rows, (enabled & BLOCK_ESP) == 0);
+                target = blocks.hitPos(blocks.hover.get(minecraft));
             } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                 status = "blocks";
             }
@@ -113,6 +125,13 @@ final class VisibleHud {
         if ((enabled & CHEST_ESP) != 0) {
             try {
                 chests.emit(blocks, view, camera, minecraft, target, rows);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                status = "blocks";
+            }
+        }
+        if (target != null && !rows.targetDrawn) {
+            try {
+                blocks.mark(view, camera, target, (enabled & BLOCK_ESP) == 0, null, rows);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                 status = "blocks";
             }
@@ -132,7 +151,8 @@ final class VisibleHud {
 
     private static final class Rows {
         final StringBuilder data = new StringBuilder(256);
-        int count;
+        int count, chestChecks;
+        boolean targetDrawn;
 
         void add(String type, double x, double y, double width, double height, String label) {
             add(type, x, y, width, height, label, -1);
@@ -183,8 +203,9 @@ final class VisibleHud {
         final Field x, y, z, prevX, prevY, prevZ, yaw, pitch, prevYaw, prevPitch;
         final Method eye, renderEntity, fov, trace;
         final Constructor<?> vector;
+        Capture capture;
 
-        View(Class<?> mc, Class<?> player) throws ReflectiveOperationException {
+        View(Class<?> mc, Class<?> player, Class<?> renderInfo) throws ReflectiveOperationException {
             width = field(mc, int.class, "displayWidth", "d");
             height = field(mc, int.class, "displayHeight", "e");
             timer = field(mc, null, "timer", "Y");
@@ -209,6 +230,11 @@ final class VisibleHud {
             trace = blockTrace(world.getType());
             vector = trace.getParameterTypes()[0].getDeclaredConstructor(double.class, double.class, double.class);
             vector.setAccessible(true);
+            try {
+                capture = new Capture(mc, renderer.getType(), renderInfo);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                // Missing renderer snapshots only disable third-person drawing.
+            }
         }
 
         private static Method blockTrace(Class<?> type) throws NoSuchMethodException {
@@ -226,37 +252,146 @@ final class VisibleHud {
         }
 
         boolean clear(Camera c, Object start, Object end) throws ReflectiveOperationException {
-            return trace.invoke(c.world, start, end) == null;
+            return trace.invoke(c.world, start, end) == null
+                    && (c.lens == null || trace.invoke(c.world, c.lens.origin, end) == null);
         }
 
-        boolean firstPerson(Object mc, Object player) throws ReflectiveOperationException {
-            return renderEntity.invoke(mc) == player && thirdPerson.getInt(settings.get(mc)) == 0;
-        }
-
-        Camera camera(Object mc, Object player) throws ReflectiveOperationException {
+        Camera camera(Object mc, Object player, int perspective) throws ReflectiveOperationException {
             Object scene = world.get(mc);
             if (scene == null) return null;
             int w = width.getInt(mc), h = height.getInt(mc);
             float t = partial.getFloat(timer.get(mc));
             if (w < 1 || h < 1 || !(t >= 0 && t <= 1)) return null;
-            float degrees = (Float) fov.invoke(renderer.get(mc), t, true);
+            Object active = renderer.get(mc);
+            float degrees = (Float) fov.invoke(active, t, true);
             if (!(degrees >= 1 && degrees < 179)) return null;
+            float eyeHeight = (Float) eye.invoke(player);
             Camera c = new Camera(scene, t, w / (double) h, degrees,
-                    mix(prevX, x, player, t), mix(prevY, y, player, t) + (Float) eye.invoke(player),
-                    mix(prevZ, z, player, t), mix(prevYaw, yaw, player, t), mix(prevPitch, pitch, player, t));
+                    mix(prevX, x, player, t), mix(prevY, y, player, t) + eyeHeight,
+                    mix(prevZ, z, player, t), yaw(player, t), mix(prevPitch, pitch, player, t));
             if (!Double.isFinite(c.x + c.y + c.z + c.cy + c.cp)) return null;
             c.origin = vector.newInstance(c.x, c.y, c.z);
+            if (perspective != 0) {
+                if (capture == null) return null;
+                c.lens = capture.read(mc, active, player, c, eyeHeight, perspective, w, h, vector);
+                if (c.lens == null) return null;
+            }
             return c;
+        }
+
+        private double yaw(Object player, float t) throws IllegalAccessException {
+            double previous = prevYaw.getFloat(player);
+            double delta = (yaw.getFloat(player) - previous) % 360;
+            if (delta > 180) delta -= 360;
+            if (delta < -180) delta += 360;
+            return previous + delta * t;
         }
     }
 
-    // Perspective projection using the renderer's interpolated vertical FOV.
-    // View bobbing, damage roll and shader-specific camera transforms aren't modeled.
+    /** The last completed world render. Never query or change GL state from a scheduled task. */
+    private static final class Capture {
+        final Field model, projection, viewport, finished, world, viewer, x, y, z;
+        final Method manager;
+
+        Capture(Class<?> game, Class<?> renderer, Class<?> info) throws ReflectiveOperationException {
+            if (info == null) {
+                String name = game.getName().equals("ave") ? "auz" : "net.minecraft.client.renderer.ActiveRenderInfo";
+                info = Class.forName(name, false, game.getClassLoader());
+            }
+            model = field(info, FloatBuffer.class, "MODELVIEW", "b");
+            projection = field(info, FloatBuffer.class, "PROJECTION", "c");
+            viewport = field(info, IntBuffer.class, "VIEWPORT", "a");
+            finished = field(renderer, long.class, "renderEndNanoTime", "F");
+            manager = method(game, "getRenderManager", "af");
+            Class<?> type = manager.getReturnType();
+            world = field(type, null, "worldObj", "b");
+            viewer = field(type, null, "livingPlayer", "c");
+            x = field(type, double.class, "viewerPosX", "h");
+            y = field(type, double.class, "viewerPosY", "i");
+            z = field(type, double.class, "viewerPosZ", "j");
+        }
+
+        Lens read(Object game, Object renderer, Object player, Camera c, float eyeHeight, int mode,
+                  int width, int height, Constructor<?> vector) throws ReflectiveOperationException {
+            Object scene = manager.invoke(game);
+            if (scene == null || viewer.get(scene) != player || world.get(scene) != c.world) return null;
+            long end = finished.getLong(renderer);
+            long age = System.nanoTime() - end;
+            if (end == 0 || age < 0 || age > 150_000_000L) return null;
+            IntBuffer area = (IntBuffer) viewport.get(null);
+            if (area.get(0) != 0 || area.get(1) != 0 || area.get(2) != width || area.get(3) != height) return null;
+            float[] m = copy(model), p = copy(projection);
+            if (finished.getLong(renderer) != end || !rigid(m) || !perspective(p)) return null;
+            double sign = mode == 1 ? 1 : -1;
+            double facing = m[2] * c.sy * c.cp + m[6] * c.sp - m[10] * c.cy * c.cp;
+            if (sign * facing < 0.94) return null;
+            // Matrices use RenderManager's interpolated render origin. Keep c.x/y/z
+            // at the player's eyes for gameplay distances and all original ray tests.
+            double bx = x.getDouble(scene) - c.x, by = y.getDouble(scene) - c.y, bz = z.getDouble(scene) - c.z;
+            if (bx * bx + (by + eyeHeight) * (by + eyeHeight) + bz * bz > 1) return null;
+            // Inverse of a rigid modelview transform is [R^T, -R^T t].
+            double ox = bx - (m[0] * m[12] + m[1] * m[13] + m[2] * m[14]);
+            double oy = by - (m[4] * m[12] + m[5] * m[13] + m[6] * m[14]);
+            double oz = bz - (m[8] * m[12] + m[9] * m[13] + m[10] * m[14]);
+            double offset = ox * ox + oy * oy + oz * oz;
+            if (!(offset > 0.0025 && offset <= 256 && ox * m[2] + oy * m[6] + oz * m[10] > 0.05)) return null;
+            Object origin = vector.newInstance(c.x + ox, c.y + oy, c.z + oz);
+            return new Lens(m, p, ox, oy, oz, origin);
+        }
+
+        private static float[] copy(Field source) throws IllegalAccessException {
+            FloatBuffer data = (FloatBuffer) source.get(null);
+            float[] values = new float[16];
+            for (int i = 0; i < values.length; i++) {
+                values[i] = data.get(i); // Absolute reads leave the renderer's buffer position intact.
+                if (!Float.isFinite(values[i])) return null;
+            }
+            return values;
+        }
+
+        private static boolean rigid(float[] m) {
+            if (m == null || m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1) return false;
+            for (int i = 0; i < 3; i++) {
+                for (int j = i; j < 3; j++) {
+                    double dot = m[i] * m[j] + m[i + 4] * m[j + 4] + m[i + 8] * m[j + 8];
+                    if (Math.abs(dot - (i == j ? 1 : 0)) > 0.001) return false;
+                }
+            }
+            return m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
+                    + m[8] * (m[1] * m[6] - m[5] * m[2]) > 0.99;
+        }
+
+        private static boolean perspective(float[] p) {
+            return p != null && p[0] > 0 && p[5] > 0 && p[10] <= -1 && p[11] == -1 && p[14] < 0
+                    && p[1] == 0 && p[2] == 0 && p[3] == 0 && p[4] == 0 && p[6] == 0 && p[7] == 0
+                    && p[12] == 0 && p[13] == 0 && p[15] == 0;
+        }
+    }
+
+    private static final class Lens {
+        final float[] m, p;
+        final double x, y, z;
+        final Object origin;
+
+        Lens(float[] m, float[] p, double x, double y, double z, Object origin) {
+            this.m = m;
+            this.p = p;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.origin = origin;
+        }
+    }
+
+    // First person uses the interpolated vertical FOV. Third person requires
+    // a verified transform, including the renderer's collision-adjusted offset.
     private static final class Camera {
         final Object world;
         final double partial, x, y, z, cy, sy, cp, sp, scaleX, scaleY;
         Object origin;
-        double screenX, screenY, depth;
+        Lens lens;
+        double screenX, screenY;
+        double left, top, right, bottom;
 
         Camera(Object world, double partial, double aspect, float degrees, double x, double y, double z,
                double yaw, double pitch) {
@@ -274,12 +409,97 @@ final class VisibleHud {
         }
 
         boolean project(double dx, double dy, double dz) {
+            if (lens != null) return projectLens(dx, dy, dz, false);
             double flat = dz * cy - dx * sy;
-            depth = flat * cp - dy * sp;
+            double depth = flat * cp - dy * sp;
             if (!(depth > 0.05)) return false;
             screenX = 0.5 - (dx * cy + dz * sy) * scaleX / depth;
             screenY = 0.5 - (dy * cp + flat * sp) * scaleY / depth;
             return screenX >= 0 && screenX <= 1 && screenY >= 0 && screenY <= 1;
+        }
+
+        private boolean projectLens(double dx, double dy, double dz, boolean corner) {
+            double x = dx - lens.x, y = dy - lens.y, z = dz - lens.z;
+            float[] m = lens.m, p = lens.p;
+            double depth = -(x * m[2] + y * m[6] + z * m[10]);
+            double clip = p[14] - depth * p[10];
+            if (!corner && (!(depth > 0.05) || Math.abs(clip) > depth)) return false;
+            double scale = 0.5 / Math.max(depth, 0.05);
+            double u = 0.5 - p[8] * 0.5 + (x * m[0] + y * m[4] + z * m[8]) * p[0] * scale;
+            double v = 0.5 + p[9] * 0.5 - (x * m[1] + y * m[5] + z * m[9]) * p[5] * scale;
+            if (corner) include(u, v);
+            else {
+                screenX = u;
+                screenY = v;
+            }
+            return u >= 0 && u <= 1 && v >= 0 && v <= 1;
+        }
+
+        // A standing marker is a vertical, camera-facing quad. Its top and feet
+        // have different depths when looking uphill or down from a ledge.
+        void actorBounds(double dx, double dy, double dz, double w, double h) {
+            if (lens != null) {
+                bounds(dx, dy, dz, w, h);
+                return;
+            }
+            resetBounds();
+            double flat = dz * cy - dx * sy;
+            double across = dx * cy + dz * sy;
+            double padding = w * Math.abs(sp) * 0.5;
+            for (int sign = -1; sign <= 1; sign += 2) {
+                double y = dy + sign * h * 0.5;
+                double up = y * cp + flat * sp;
+                double depth = flat * cp - y * sp;
+                corner(across + w * 0.5, up + padding, depth);
+                corner(across - w * 0.5, up - padding, depth);
+            }
+        }
+
+        // A tilted or diagonally viewed block cannot be represented by a
+        // constant-size square at its center. Project each face corner.
+        void blockBounds(double dx, double dy, double dz, double size) {
+            bounds(dx, dy, dz, size, size);
+        }
+
+        private void bounds(double dx, double dy, double dz, double size, double height) {
+            resetBounds();
+            for (int i = 0; i < 8; i++) {
+                double x = dx + ((i & 1) == 0 ? -0.5 : 0.5) * size;
+                double y = dy + ((i & 2) == 0 ? -0.5 : 0.5) * height;
+                double z = dz + ((i & 4) == 0 ? -0.5 : 0.5) * size;
+                if (lens != null) {
+                    projectLens(x, y, z, true);
+                    continue;
+                }
+                double flat = z * cy - x * sy;
+                corner(x * cy + z * sy, y * cp + flat * sp, flat * cp - y * sp);
+            }
+        }
+
+        private void resetBounds() {
+            left = top = 1;
+            right = bottom = 0;
+        }
+
+        private void corner(double across, double up, double depth) {
+            double near = Math.max(0.05, depth);
+            double u = 0.5 - across * scaleX / near;
+            double v = 0.5 - up * scaleY / near;
+            include(u, v);
+        }
+
+        private void include(double u, double v) {
+            left = Math.min(left, Math.max(0, u));
+            right = Math.max(right, Math.min(1, u));
+            top = Math.min(top, Math.max(0, v));
+            bottom = Math.max(bottom, Math.min(1, v));
+        }
+
+        void emit(Rows rows, String kind, String label, double distance, String extra) {
+            if (left < right && top < bottom) {
+                rows.add(kind, (left + right) / 2, (top + bottom) / 2, right - left, bottom - top,
+                        label, distance, extra);
+            }
         }
     }
 
@@ -334,41 +554,76 @@ final class VisibleHud {
 
         boolean emit(View view, Camera c, Object mc, Object local, int flags, Rows rows) {
             Scan scan = new Scan();
-            // The general entity list can contain thousands of decorative entries.
-            // Prefer the game's player list so a busy lobby cannot crowd out players.
+            // Lobby decorations can fill the general list. Read the dedicated
+            // player list first, but keep a fallback if it is incomplete.
             if ((flags & PLAYERS) != 0 && players != null) {
                 try {
                     List<?> people = (List<?>) players.get(c.world);
                     if (people != null && !people.isEmpty()) {
-                        collect(people, view, c, mc, local, flags & PLAYERS, rows, scan);
-                        scan.playersCollected = true;
-                        flags &= ~(PLAYER_ESP | POINTERS);
+                        collect(people, view, c, local, flags & PLAYERS, scan);
                     }
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                     scan.failed = true;
                 }
             }
-            if ((flags & ENTITIES) != 0 && rows.count < 48) {
-                try {
-                    collect((List<?>) list.get(c.world), view, c, mc, local, flags, rows, scan);
-                } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
-                    scan.failed = true;
+            try {
+                collect((List<?>) list.get(c.world), view, c, local, flags, scan);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                scan.failed = true;
+            }
+            // Share the existing visibility budget. A large group of faraway
+            // labels cannot exhaust every slot before a nearby item is checked.
+            int count = 0;
+            for (List<Candidate> group : scan.groups) {
+                group.sort(Candidate.NEAREST);
+                count = Math.max(count, group.size());
+            }
+            for (int i = 0; i < count; i++) {
+                for (List<Candidate> group : scan.groups) {
+                    if (rows.count >= 48 || scan.checks >= 64) return !scan.failed;
+                    if (i >= group.size()) continue;
+                    try {
+                        mark(group.get(i), view, c, mc, local, flags, rows, scan);
+                    } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                        scan.failed = true;
+                    }
                 }
             }
             return !scan.failed;
         }
 
         private static final class Scan {
-            boolean failed, playersCollected;
+            final IdentityHashMap<Object, Boolean> seenPlayers = new IdentityHashMap<>();
+            final List<Candidate> players = new ArrayList<>(), projectiles = new ArrayList<>();
+            final List<Candidate> items = new ArrayList<>(), creatures = new ArrayList<>();
+            final List<List<Candidate>> groups = Arrays.asList(players, projectiles, items, creatures);
+            boolean failed;
             int checks;
         }
 
-        private void collect(List<?> all, View view, Camera c, Object mc, Object local, int flags,
-                             Rows rows, Scan scan) {
-            for (int i = 0, end = Math.min(1024, all.size()); i < end && rows.count < 48 && scan.checks < 64; i++) {
+        private static final class Candidate {
+            static final Comparator<Candidate> NEAREST = Comparator.comparingDouble(row -> row.distanceSq);
+            final Object entity;
+            final String kind;
+            final double dx, dy, dz, w, h, distanceSq;
+
+            Candidate(Object entity, String kind, double dx, double dy, double dz, double w, double h, double distanceSq) {
+                this.entity = entity;
+                this.kind = kind;
+                this.dx = dx;
+                this.dy = dy;
+                this.dz = dz;
+                this.w = w;
+                this.h = h;
+                this.distanceSq = distanceSq;
+            }
+        }
+
+        private void collect(List<?> all, View view, Camera c, Object local, int flags, Scan scan) {
+            for (int i = 0, end = Math.min(1024, all.size()); i < end; i++) {
                 try {
                     Object entity = all.get(i);
-                    if (entity != null && entity != local) mark(entity, view, c, mc, local, flags, rows, scan);
+                    if (entity != null && entity != local) consider(entity, view, c, flags, scan);
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                     // A stale renderer or unloaded entity must not discard later visible entries.
                     scan.failed = true;
@@ -376,10 +631,9 @@ final class VisibleHud {
             }
         }
 
-        private void mark(Object entity, View view, Camera c, Object mc, Object local, int flags,
-                          Rows rows, Scan scan) throws ReflectiveOperationException {
+        private void consider(Object entity, View view, Camera c, int flags, Scan scan) throws IllegalAccessException {
             boolean player = playerClass.isInstance(entity);
-            if (player && (scan.playersCollected || (flags & PLAYERS) == 0)) return;
+            if (player && ((flags & PLAYERS) == 0 || scan.seenPlayers.put(entity, true) != null)) return;
             if (!player && (flags & (ITEM_ESP | INDICATORS | NAME_TAGS)) == 0) return;
             String kind = player ? "player" : kind(entity.getClass());
             if (kind == null) return;
@@ -393,6 +647,18 @@ final class VisibleHud {
             double distanceSq = dx * dx + dy * dy + dz * dz;
             if (!(w > 0 && w <= 8 && h > 0 && h <= 8 && distanceSq <= 64 * 64)
                     || !c.project(dx, dy, dz)) return;
+            List<Candidate> group = player ? scan.players : creature ? scan.creatures
+                    : item ? scan.items : scan.projectiles;
+            group.add(new Candidate(entity, kind, dx, dy, dz, w, h, distanceSq));
+        }
+
+        private void mark(Candidate candidate, View view, Camera c, Object mc, Object local, int flags,
+                          Rows rows, Scan scan) throws ReflectiveOperationException {
+            Object entity = candidate.entity;
+            String kind = candidate.kind;
+            boolean player = kind.equals("player"), item = kind.equals("item");
+            boolean creature = kind.equals("mob") || kind.equals("animal");
+            double dx = candidate.dx, dy = candidate.dy, dz = candidate.dz, distanceSq = candidate.distanceSq;
             if (!(Boolean) alive.invoke(entity) || (Boolean) invisible.invoke(entity)
                     || (Boolean) hidden.invoke(entity, local) || !(Boolean) inRange.invoke(entity, distanceSq)
                     || (player && (Boolean) spectator.invoke(entity))) return;
@@ -426,13 +692,8 @@ final class VisibleHud {
                 int filter = rules.hudFlags(entity);
                 if (filter >= 0) extra = (extra.isEmpty() ? "||||||" : extra) + "|" + filter;
             }
-            // Screen-facing bounds, clipped to the viewport.
-            double halfW = w * c.scaleX / (2 * c.depth);
-            double halfH = (h * Math.abs(c.cp) + w * Math.abs(c.sp)) * c.scaleY / (2 * c.depth);
-            double left = Math.max(0, c.screenX - halfW), right = Math.min(1, c.screenX + halfW);
-            double top = Math.max(0, c.screenY - halfH), bottom = Math.min(1, c.screenY + halfH);
-            rows.add(kind, (left + right) / 2, (top + bottom) / 2,
-                    right - left, bottom - top, label, Math.sqrt(distanceSq), extra);
+            c.actorBounds(dx, dy, dz, candidate.w, candidate.h);
+            c.emit(rows, kind, label, Math.sqrt(distanceSq), extra);
         }
 
         private int threat(Object entity, double dx, double dy, double dz, double distanceSq)
@@ -508,23 +769,38 @@ final class VisibleHud {
             return kind != null && "BLOCK".equals(kind.name()) ? position.invoke(hit) : null;
         }
 
-        Object target(View view, Camera c, Object mc, Rows rows, boolean containerOnly) throws ReflectiveOperationException {
-            Object pos = hitPos(hover.get(mc));
-            if (pos == null) return null;
-            return mark(view, c, pos, containerOnly, null, rows) ? pos : null;
-        }
-
         boolean mark(View view, Camera c, Object pos, boolean chest, Object tile, Rows rows)
                 throws ReflectiveOperationException {
-            double size = tile == null ? 1 : 0.875;
+            double size = 1;
+            if (tile != null) {
+                switch (tile.getClass().getSimpleName()) {
+                    case "TileEntityChest": case "aky": case "TileEntityEnderChest": case "alf":
+                        size = 0.875;
+                        break;
+                    default: break;
+                }
+            }
             double dx = (Integer) x.invoke(pos) + 0.5 - c.x;
             double dy = (Integer) y.invoke(pos) + size / 2 - c.y;
             double dz = (Integer) z.invoke(pos) + 0.5 - c.z;
             double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (distance > (tile == null ? 6 : 32) || !c.project(dx, dy, dz)) return false;
+            if (distance > (tile == null ? 6 : 32)) return false;
+            // At high zoom the crosshair can touch a visible edge while the
+            // center is just outside the viewport. Require the same direct hit
+            // below. Renderer-list candidates still require a visible center.
+            if (!c.project(dx, dy, dz)) {
+                if (tile != null || c.lens != null) return false;
+                c.blockBounds(dx, dy, dz, size);
+                if (!(c.left <= 0.5 && c.right >= 0.5 && c.top <= 0.5 && c.bottom >= 0.5)) return false;
+            }
+            if (tile != null) rows.chestChecks++;
             Object end = tile != null ? view.vector.newInstance(c.x + dx, c.y + dy, c.z + dz)
                     : view.vector.newInstance(c.x - c.sy * c.cp * 6, c.y - c.sp * 6, c.z + c.cy * c.cp * 6);
             if (!pos.equals(hitPos(view.trace.invoke(c.world, c.origin, end)))) return false;
+            if (c.lens != null) {
+                Object center = tile == null ? view.vector.newInstance(c.x + dx, c.y + dy, c.z + dz) : end;
+                if (!pos.equals(hitPos(view.trace.invoke(c.world, c.lens.origin, center)))) return false;
+            }
             // Only ask for the block at the confirmed, unobstructed hit.
             Object visible = block.invoke(state.invoke(c.world, pos));
             int blockId = (Integer) id.invoke(null, visible);
@@ -542,11 +818,8 @@ final class VisibleHud {
             } else {
                 label = Entities.clean((String) name.invoke(visible), "Block");
             }
-            double halfW = c.scaleX * size / (2 * c.depth), halfH = c.scaleY * size / (2 * c.depth);
-            double left = Math.max(0, c.screenX - halfW), right = Math.min(1, c.screenX + halfW);
-            double top = Math.max(0, c.screenY - halfH), bottom = Math.min(1, c.screenY + halfH);
-            rows.add(chest ? "chest" : "block", (left + right) / 2, (top + bottom) / 2,
-                    right - left, bottom - top, label, distance, extra);
+            c.blockBounds(dx, dy, dz, size);
+            c.emit(rows, chest ? "chest" : "block", label, distance, extra);
             return true;
         }
 
@@ -592,13 +865,13 @@ final class VisibleHud {
         void emit(Blocks blocks, View view, Camera c, Object mc, Object target, Rows rows)
                 throws ReflectiveOperationException {
             List<?> visible = (List<?>) infos.get(global.get(mc));
-            int budget = 128, checked = 0;
+            int budget = 128;
             for (int i = 0, end = Math.min(128, visible.size()); i < end; i++) {
                 Object data = compiled.invoke(chunk.get(visible.get(i)));
                 if (data == null) continue;
                 List<?> rendered = (List<?>) tiles.invoke(data);
                 for (Object tile : rendered) {
-                    if (--budget < 0 || checked >= 16 || rows.count >= 48) return;
+                    if (--budget < 0 || rows.chestChecks >= 16 || rows.count >= 48) return;
                     if (tile == null) continue;
                     String name = tile.getClass().getSimpleName();
                     switch (name) {
@@ -609,9 +882,10 @@ final class VisibleHud {
                     }
                     if ((Boolean) invalid.invoke(tile) || world.invoke(tile) != c.world) continue;
                     Object location = pos.invoke(tile);
-                    if (location == null || location.equals(target)) continue;
-                    checked++;
-                    blocks.mark(view, c, location, true, tile, rows);
+                    if (location == null || (rows.targetDrawn && location.equals(target))) continue;
+                    if (blocks.mark(view, c, location, true, tile, rows) && location.equals(target)) {
+                        rows.targetDrawn = true;
+                    }
                 }
             }
         }
@@ -700,13 +974,22 @@ final class VisibleHud {
             if (!c.project(dx, dy, dz)) return;
             Object end = view.vector.newInstance(c.x + dx * 1.0001, c.y + dy * 1.0001, c.z + dz * 1.0001);
             Object direct = view.trace.invoke(c.world, c.origin, end);
-            if (!block(direct) || side.get(collision) != side.get(direct)
-                    || !position.invoke(collision).equals(position.invoke(direct))) return;
-            Object sample = hit.get(direct);
-            if (Math.abs(x.getDouble(sample) - x.getDouble(point)) > 0.001
-                    || Math.abs(y.getDouble(sample) - y.getDouble(point)) > 0.001
-                    || Math.abs(z.getDouble(sample) - z.getDouble(point)) > 0.001) return;
+            if (!sameSurface(collision, direct, point)) return;
+            if (c.lens != null) {
+                Object fromCamera = view.vector.newInstance(c.x + dx + (dx - c.lens.x) * 0.0001,
+                        c.y + dy + (dy - c.lens.y) * 0.0001, c.z + dz + (dz - c.lens.z) * 0.0001);
+                if (!sameSurface(collision, view.trace.invoke(c.world, c.lens.origin, fromCamera), point)) return;
+            }
             rows.add("point", c.screenX, c.screenY, 0, 0, "target");
+        }
+
+        private boolean sameSurface(Object collision, Object direct, Object point) throws ReflectiveOperationException {
+            if (!block(direct) || side.get(collision) != side.get(direct)
+                    || !position.invoke(collision).equals(position.invoke(direct))) return false;
+            Object sample = hit.get(direct);
+            return Math.abs(x.getDouble(sample) - x.getDouble(point)) <= 0.001
+                    && Math.abs(y.getDouble(sample) - y.getDouble(point)) <= 0.001
+                    && Math.abs(z.getDouble(sample) - z.getDouble(point)) <= 0.001;
         }
 
         private boolean block(Object result) throws ReflectiveOperationException {

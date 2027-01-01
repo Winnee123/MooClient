@@ -1,6 +1,8 @@
 package moo.agent;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -18,6 +20,8 @@ public final class VisibleHudTest {
         check(missing.supported() == 0 && missing.frame(new Object(), new Object(), ALL).isEmpty(), "unsupported");
         check(new VisibleHud(Object.class, Local.class).supported() == PING, "independent ping");
         testCamera(hud);
+        testCapturedCamera();
+        testTiltAndHeadingWrap(hud);
         testDiagnostics(hud);
         testVisibility(hud);
         testLivingDetails(hud);
@@ -27,8 +31,111 @@ public final class VisibleHudTest {
         testBlockHits(hud);
         testRenderedChests(hud);
         testLimitsAndPing(hud);
+        testCrowdedFrames(hud);
         testPublication();
         System.out.println("VisibleHud tests passed");
+    }
+
+    private static void testCapturedCamera() {
+        VisibleHud hud = new VisibleHud(Game.class, Local.class, null, ActiveInfo.class);
+        Game mc = new Game();
+        Player player = new Player();
+        mc.theWorld.loadedEntityList.add(player);
+        mc.manager.livingPlayer = mc.local;
+        mc.manager.worldObj = mc.theWorld;
+        mc.gameSettings.thirdPersonView = 1;
+        ActiveInfo.frame(mc, 1, 4);
+        String rear = mc.frame(hud, BOXES);
+        check(rear.equals("player,5000,5000,370,741,Test,100\n") && "ok".equals(hud.status()),
+                "rear projection uses renderer offset, range uses local eye");
+        check(ActiveInfo.MODELVIEW.position() == 2 && ActiveInfo.PROJECTION.position() == 1
+                && ActiveInfo.VIEWPORT.position() == 3, "renderer buffer cursors untouched");
+        ActiveInfo.frame(mc, 1, 2);
+        check(mc.frame(hud, BOXES).startsWith("player,5000,5000,435,870,"),
+                "collision-shortened camera distance");
+        ActiveInfo.PROJECTION.put(0, 2).put(5, 2);
+        check(mc.frame(hud, BOXES).startsWith("player,5000,5000,870,1739,"), "captured zoom");
+        ActiveInfo.frame(mc, 1, 4);
+        mc.theWorld.cameraBlocked = true;
+        check(mc.frame(hud, BOXES).isEmpty(), "wall between rear camera and actor");
+        mc.theWorld.cameraBlocked = false;
+        mc.theWorld.eyeBlocked = true;
+        check(mc.frame(hud, BOXES).isEmpty(), "wall between local eye and actor");
+        mc.theWorld.eyeBlocked = false;
+        player.invisible = true;
+        check(mc.frame(hud, BOXES).isEmpty(), "invisible actor in third person");
+        player.invisible = false;
+        mc.gameSettings.thirdPersonView = 2;
+        check(mc.frame(hud, BOXES).isEmpty() && "camera".equals(hud.status()), "stale rear matrix in front mode");
+        ActiveInfo.frame(mc, 2, 4);
+        check(mc.frame(hud, BOXES).isEmpty() && "ok".equals(hud.status()), "behind front camera");
+        mc.objectMouseOver = mc.theWorld.trace = new Hit(new Pos(0, 1, 5));
+        check(mc.frame(hud, BLOCKS).isEmpty(), "cannot draw a crosshair hit behind the front camera");
+        mc.objectMouseOver = mc.theWorld.trace = null;
+        player.posZ = -10;
+        player.posX = 1;
+        String front = mc.frame(hud, BOXES);
+        check(front.startsWith("player,5364,5000,") && front.endsWith(",100\n"), "front facing orientation");
+        player.posZ = -65;
+        check(mc.frame(hud, BOXES).isEmpty(), "third person cannot expand player range");
+        player.posZ = -10;
+        mc.entityRenderer.renderEndNanoTime -= 1_000_000_000L;
+        check(mc.frame(hud, BOXES).isEmpty() && "camera".equals(hud.status()), "stale frame");
+        ActiveInfo.frame(mc, 2, 4);
+        mc.displayWidth = 800;
+        check(mc.frame(hud, BOXES).isEmpty() && "camera".equals(hud.status()), "stale viewport");
+        mc.displayWidth = 1000;
+        mc.manager.worldObj = new World();
+        check(mc.frame(hud, BOXES).isEmpty() && "camera".equals(hud.status()), "different scene");
+        mc.manager.worldObj = mc.theWorld;
+        mc.manager.livingPlayer = player;
+        check(mc.frame(hud, BOXES).isEmpty() && "camera".equals(hud.status()), "different rendered player");
+        mc.manager.livingPlayer = mc.local;
+        mc.camera = player;
+        check(mc.frame(hud, BOXES).isEmpty() && "camera".equals(hud.status()), "detached spectator camera");
+        mc.camera = mc.local;
+        ActiveInfo.MODELVIEW.put(5, Float.NaN);
+        check(mc.frame(hud, BOXES).isEmpty() && "camera".equals(hud.status()), "invalid transform");
+        ActiveInfo.frame(mc, 2, 4);
+        ActiveInfo.MODELVIEW.put(5, 0.5f);
+        check(mc.frame(hud, BOXES).isEmpty() && "camera".equals(hud.status()), "non-rigid transform");
+        ActiveInfo.frame(mc, 2, 4);
+        ActiveInfo.PROJECTION.put(11, 0);
+        check(mc.frame(hud, BOXES | PING).equals("ping,0,0,0,0,76\n") && "camera".equals(hud.status()),
+                "no fallback to an invented camera, ping remains available");
+        mc.gameSettings.thirdPersonView = 0;
+        player.posZ = 10;
+        check(mc.frame(hud, BOXES).startsWith("player,") && "ok".equals(hud.status()), "back to first person");
+    }
+
+    private static void testTiltAndHeadingWrap(VisibleHud hud) {
+        Game mc = new Game();
+        Player player = new Player();
+        mc.theWorld.loadedEntityList.add(player);
+        mc.local.rotationPitch = 45;
+        player.posZ = 3;
+        player.posY = -3;
+        // The closer end projects 15% above center, the farther one 10.71% below.
+        check(mc.frame(hud, BOXES).startsWith("player,5000,4786,1414,2571,"), "looking down a slope");
+        mc.local.rotationPitch = -45;
+        player.posY = 3;
+        check(mc.frame(hud, BOXES).startsWith("player,5000,5214,1414,2571,"), "looking up a slope");
+        mc.local.rotationPitch = 0;
+        mc.timer.renderPartialTicks = 0.5f;
+        mc.local.prevRotationYaw = 179;
+        mc.local.rotationYaw = -179;
+        player.posY = 0;
+        player.posZ = player.lastTickPosZ = -10;
+        check(mc.frame(hud, BOXES).startsWith("player,5000,5000,"), "interpolated heading crosses 180");
+        mc.local.prevRotationYaw = -179;
+        mc.local.rotationYaw = 179;
+        check(mc.frame(hud, BOXES).startsWith("player,5000,5000,"), "interpolated heading crosses -180");
+        mc.entityRenderer.fov = 20;
+        player.posX = player.lastTickPosX = 1.7;
+        String[] row = mc.frame(hud, BOXES).trim().split(",");
+        int center = Integer.parseInt(row[1]), width = Integer.parseInt(row[3]);
+        check(Math.abs(2 * center + width - 20000) <= 1 && width > 0,
+                "zoomed marker clipped at right edge");
     }
 
     private static void testCamera(VisibleHud hud) {
@@ -276,7 +383,7 @@ public final class VisibleHudTest {
         mc.theWorld.trace = hit;
         check(mc.frame(hud, BLOCKS).isEmpty(), "no crosshair hit");
         mc.objectMouseOver = hit;
-        check(mc.frame(hud, BLOCKS).equals("block,5000,5000,1429,1429,Stone,35\n"), "block under cursor");
+        check(mc.frame(hud, BLOCKS).equals("block,5000,5000,1667,1667,Stone,35\n"), "front face of block under cursor");
         hit.typeOfHit = Kind.ENTITY;
         check(mc.frame(hud, BLOCKS).isEmpty(), "not a block hit");
         hit.typeOfHit = Kind.BLOCK;
@@ -286,6 +393,12 @@ public final class VisibleHudTest {
         hit.sideHit = null;
         check(mc.frame(hud, BLOCKS).isEmpty(), "missing face");
         check(mc.theWorld.lookups == 1, "unconfirmed block was queried");
+        hit.sideHit = new Object();
+        mc.entityRenderer.fov = 10;
+        mc.local.posX = 0.01;
+        check(mc.frame(hud, BLOCKS).startsWith("block,"), "zoomed crosshair still hits visible edge");
+        mc.theWorld.trace = new Hit(new Pos(0, 1, 1));
+        check(mc.frame(hud, BLOCKS).isEmpty(), "zoom does not bypass hit confirmation");
     }
 
     private static void testRenderedChests(VisibleHud hud) {
@@ -304,10 +417,20 @@ public final class VisibleHudTest {
         InfoChunk info = new InfoChunk();
         mc.renderGlobal.renderInfos.add(info);
         info.renderChunk.data.tiles.add(tile);
-        check(mc.frame(hud, CHESTS).equals("chest,5000,5000,972,972,Chest,45,chest|0\n"), "visible chest");
+        check(mc.frame(hud, CHESTS).equals("chest,5000,5000,1077,1077,Chest,45,chest|0\n"), "visible chest");
         mc.objectMouseOver = world.trace;
-        check(mc.frame(hud, BLOCKS | CHESTS).split("\n").length == 1, "duplicate crosshair label");
+        String target = mc.frame(hud, BLOCKS | CHESTS);
+        check(target.split("\n").length == 1 && target.startsWith("chest,") && target.endsWith("chest|0\n"),
+                "crosshair cannot replace the container type or draw a duplicate");
         mc.objectMouseOver = null;
+        for (int i = 0; i < 20; i++) {
+            TileEntityChest behind = new TileEntityChest();
+            behind.world = world;
+            behind.pos = new Pos(0, 1, -3 - i);
+            info.renderChunk.data.tiles.add(0, behind);
+        }
+        check(mc.frame(hud, CHESTS).startsWith("chest,"), "offscreen chests cannot exhaust traces");
+        info.renderChunk.data.tiles.subList(0, 20).clear();
         int confirmed = world.lookups;
         world.wall = 2;
         check(mc.frame(hud, CHESTS).isEmpty(), "wall in front of chest");
@@ -359,6 +482,39 @@ public final class VisibleHudTest {
         }
     }
 
+    private static void testCrowdedFrames(VisibleHud hud) {
+        Game mc = new Game();
+        World world = mc.theWorld;
+        world.playerEntities.add(mc.local);
+        Player near = new Player();
+        near.posZ = 3;
+        near.name = "Near";
+        world.loadedEntityList.add(near);
+        check(mc.frame(hud, BOXES).contains(",Near,30\n"), "player list missing a visible remote");
+        world.playerEntities.add(near);
+        check(mc.frame(hud, BOXES).split("\n").length == 1, "deduplicate the two lists by identity");
+        world.playerEntities.clear();
+        world.loadedEntityList.clear();
+        for (int i = 0; i < 80; i++) {
+            Player far = new Player();
+            far.posZ = 40;
+            world.playerEntities.add(far);
+            world.loadedEntityList.add(far);
+        }
+        world.playerEntities.add(near);
+        world.loadedEntityList.add(near);
+        world.loadedEntityList.add(new EntityItem());
+        world.loadedEntityList.add(new EntityArrow());
+        world.loadedEntityList.add(new EntityMob());
+        String crowded = mc.frame(hud, NAMES | BOXES | ITEMS | ALERTS);
+        check(crowded.split("\n").length == 48 && crowded.split("\n")[0].contains(",Near,30"),
+                "near player survives row limit");
+        check(crowded.contains("\nitem,") && crowded.contains("\nprojectile,") && crowded.contains("\nmob,"),
+                "crowd shares the rows with other visible markers");
+        near.eyeBlocked = true;
+        check(!mc.frame(hud, BOXES).contains(",Near,"), "nearest-first still checks visibility");
+    }
+
     private static void testPublication() {
         Game mc = new Game();
         List<String> sent = new ArrayList<>();
@@ -380,6 +536,11 @@ public final class VisibleHudTest {
         check(sent.get(3).equals("status,0,0,0,0,ok\nplayer,5000,5000,500,1000,Test,100\n"),
                 "live frame protocol");
         check(sent.get(4).isEmpty(), "suspending the HUD clears old rows");
+        check(modules.hasScene(BOXES) && !modules.hasScene(PING), "extra frames only for world markers");
+        modules.renderHud(23, 216, mc, mc.theWorld, mc.local, BOXES, false);
+        check(sent.get(5).equals(sent.get(3)), "intermediate camera sample");
+        modules.renderHud(23, 232, mc, new Object(), mc.local, BOXES, false);
+        check(sent.get(6).isEmpty(), "world change clears the intermediate sample");
         StringBuilder rowData = new StringBuilder();
         while (rowData.length() < 18000) rowData.append(sent.get(3));
         byte[] packet = LocalModules.packet(1234, rowData.toString());
@@ -478,18 +639,39 @@ public final class VisibleHudTest {
         Timer timer = new Timer();
         Settings gameSettings = new Settings();
         Renderer entityRenderer = new Renderer();
+        Manager manager = new Manager();
         Game() { local.posZ = 0; }
         Entity getRenderViewEntity() { return camera; }
-        Manager getRenderManager() { return new Manager(); }
+        Manager getRenderManager() { return manager; }
         String frame(VisibleHud hud, int flags) { return hud.frame(this, local, flags); }
     }
     static class Manager {
+        World worldObj;
+        Entity livingPlayer;
+        double viewerPosX, viewerPosY, viewerPosZ;
         Renderer getEntityRenderObject(Entity e) { return new Renderer(); }
     }
     static class Renderer {
+        long renderEndNanoTime;
         float fov = 90;
         private float getFOVModifier(float partial, boolean useSettings) { return fov; }
         boolean canRenderName(Entity e) { return e.renderName; }
+    }
+    static class ActiveInfo {
+        static FloatBuffer MODELVIEW, PROJECTION;
+        static IntBuffer VIEWPORT;
+        static void frame(Game game, int mode, float distance) {
+            float axis = mode == 1 ? -1 : 1;
+            MODELVIEW = FloatBuffer.wrap(new float[]{
+                    axis,0,0,0, 0,1,0,0, 0,0,axis,0, 0,-1,-distance,1});
+            PROJECTION = FloatBuffer.wrap(new float[]{
+                    1,0,0,0, 0,1,0,0, 0,0,-1.001f,-1, 0,0,-0.10005f,0});
+            VIEWPORT = IntBuffer.wrap(new int[]{0, 0, game.displayWidth, game.displayHeight});
+            MODELVIEW.position(2);
+            PROJECTION.position(1);
+            VIEWPORT.position(3);
+            game.entityRenderer.renderEndNanoTime = System.nanoTime();
+        }
     }
     static class Timer { float renderPartialTicks = 1; }
     static class Settings { int thirdPersonView; }
@@ -504,9 +686,10 @@ public final class VisibleHudTest {
         State state = new State();
         Hit trace;
         int lookups;
-        boolean occluded;
+        boolean occluded, cameraBlocked, eyeBlocked;
         Hit wallHit = new Hit(new Pos(0, 0, 0));
         public Hit rayTraceBlocks(Vec3 a, Vec3 b) {
+            if ((cameraBlocked && a.zCoord != 0) || (eyeBlocked && a.zCoord == 0)) return wallHit;
             if (b.zCoord < wall) return trace;
             if (occluded && a.zCoord == 0) return new Hit(new Pos(0, 0, 1));
             return wallHit;

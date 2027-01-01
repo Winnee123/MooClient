@@ -1,15 +1,17 @@
 package moo.agent;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 
 /** Only ordinary, short repeat-input pauses. Never touch GUI locks or player physics. */
 final class LocalDelays {
     static final int PLACE = 2048, MINE = 4096, MISS = 8192, USE = 16384;
-    private final Field left, right, controller, blockPause;
+    private final Field left, right, controller, blockPause, stackSize;
     private final Method held, item, action;
     private final Class<?> blockItem;
+    private AgentSettings.DelayLimits limits = AgentSettings.DelayLimits.DEFAULTS;
     private int available;
 
     LocalDelays(Class<?> game, Class<?> player) {
@@ -23,6 +25,7 @@ final class LocalDelays {
         blockPause = controller == null ? null : field(controller.getType(), int.class, "blockHitDelay", "g");
         held = method(player, "getHeldItem", "bZ");
         Class<?> stack = held == null ? null : held.getReturnType();
+        stackSize = field(stack, int.class, "stackSize", "b");
         item = method(stack, "getItem", "b");
         action = method(stack, "getItemUseAction", "m");
         Class<?> block = suppliedBlock;
@@ -42,40 +45,54 @@ final class LocalDelays {
 
     int supported() { return available; }
 
+    void configure(AgentSettings.DelayLimits limits) {
+        this.limits = limits;
+    }
+
     void tick(Object game, Object player, int enabled, boolean attacking, boolean mining, boolean usingItem) {
         enabled &= available;
         if (game == null || player == null || enabled == 0 || usingItem) return;
         if (attacking && !mining && (enabled & MISS) != 0) {
             try {
-                shorten(left, game, 10, 0);
+                shorten(left, game, 10, limits.miss);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
                 available &= ~MISS;
             }
         }
-        if (mining && (enabled & MINE) != 0) {
+        if (attacking && mining && (enabled & MINE) != 0) {
             try {
                 Object active = controller.get(game);
-                if (active != null) shorten(blockPause, active, 5, 1);
+                if (active != null) shorten(blockPause, active, 5, limits.mine);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
                 available &= ~MINE;
             }
         }
-        if ((enabled & (PLACE | USE)) == 0 || mining) return;
+        int reading = enabled & (PLACE | USE);
+        if (reading == 0 || mining) return;
         try {
             int delay = right.getInt(game);
             if (delay < 1 || delay > 4) return;
             Object stack = held.invoke(player);
-            if (stack == null) return;
-            if ((enabled & PLACE) != 0 && blockItem.isInstance(item.invoke(stack))) {
-                shorten(right, game, 4, 1);
-            } else if ((enabled & USE) != 0) {
+            if (stack == null || (stackSize != null && stackSize.getInt(stack) <= 0)) return;
+            if ((enabled & PLACE) != 0) {
+                reading = PLACE;
+                if (blockItem.isInstance(item.invoke(stack))) {
+                    shorten(right, game, 4, limits.place);
+                    return;
+                }
+            }
+            if ((enabled & USE) != 0) {
+                reading = USE;
                 Object use = action.invoke(stack);
                 if (!(use instanceof Enum)) return;
                 String type = ((Enum<?>) use).name();
-                if ("EAT".equals(type) || "DRINK".equals(type)) shorten(right, game, 4, 0);
+                if ("EAT".equals(type) || "DRINK".equals(type)) shorten(right, game, 4, limits.use);
             }
+        } catch (InvocationTargetException transientStack) {
+            // The stack may have changed while being read. Do not consume
+            // cooldowns or retire either feature based on an individual item.
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            available &= ~(PLACE | USE);
+            available &= ~reading;
         }
     }
 

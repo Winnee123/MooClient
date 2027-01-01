@@ -5,6 +5,9 @@ import java.nio.charset.StandardCharsets;
 
 /** Optional bindings are resolved independently from the basic game bridge. */
 final class LocalModules {
+    static final int TIMER = 1 << 31;
+    private final LocalTimer timer;
+    private int timerPercent = 100;
     final TargetRules rules;
     private final VisualSettings visuals;
     private final EdgeWalk edge;
@@ -41,18 +44,28 @@ final class LocalModules {
         chest = new LocalChest(game, player);
         consumables = new LocalConsumables(game, player, options);
         delays = new LocalDelays(game, player);
+        timer = new LocalTimer(game);
         hud = new VisibleHud(game, player, rules);
     }
 
     int supported() {
         return visuals.supported() | edge.supported() | bar.supported() | walk.supported()
                 | inventory.supported() | chest.supported() | consumables.supported() | rules.supported() | delays.supported()
-                | (hudReady ? hud.supported() : 0);
+                | (hudReady ? hud.supported() : 0) | (timer.supported() ? TIMER : 0);
     }
 
     int available() {
         return privateWorld ? supported() : supported() & ~(InventoryTools.REFILL | InventoryTools.INV_MANAGER
-                | LocalChest.CHEST_STEALER | LocalConsumables.AUTO_SOUP | LocalConsumables.AUTO_POT);
+                | LocalChest.CHEST_STEALER | LocalConsumables.AUTO_SOUP | LocalConsumables.AUTO_POT | TIMER);
+    }
+
+    void configureTiming(AgentSettings config) {
+        delays.configure(config.delays);
+        timerPercent = config.timerPercent;
+    }
+
+    boolean hasScene(int active) {
+        return hudReady && (active & hud.supported() & ~VisibleHud.PING_FIX) != 0;
     }
 
     void tick(long context, long now, Object game, Object world, Object player, Object options,
@@ -66,6 +79,7 @@ final class LocalModules {
         privateWorld = inventory.privateWorld(game);
         int allowed = permissions & available();
         int active = playing ? allowed : 0;
+        timer.tick(game, world, privateWorld && (active & TIMER) != 0, timerPercent);
         int inMenu = screen == null ? 0 : allowed;
         rules.tick(world, player, playing ? options : null, pointed, active);
         boolean protectedTarget = pointed != null && !rules.eligible(player, pointed);
@@ -83,6 +97,16 @@ final class LocalModules {
         if (!update.isEmpty()) {
             notice = update;
             until = now + 1200;
+        }
+        renderHud(context, now, game, world, player, active, ghostBow);
+    }
+
+    // Additional visual samples must never tick movement or inventory controls.
+    void renderHud(long context, long now, Object game, Object world, Object player,
+                   int active, boolean ghostBow) {
+        if (level != world || world == null || player == null) {
+            publish(context, "");
+            return;
         }
         if ((active & TargetRules.FRIENDS) == 0 || now >= until) notice = "";
         if (!hudReady) return;
@@ -112,6 +136,7 @@ final class LocalModules {
     }
 
     void restoreVisuals() {
+        timer.release();
         visuals.release();
     }
 
@@ -120,6 +145,7 @@ final class LocalModules {
     }
 
     void pause(long context, Object game, Object world) {
+        timer.release();
         if (world == null || world != level) {
             level = null;
             privateWorld = false;

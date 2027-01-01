@@ -64,14 +64,7 @@ fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> 
         };
         match key {
             "protocol" if protocol.is_none() => protocol = Some(value),
-            "modules" if modules.is_none() => {
-                modules = Some(
-                    value
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|v| *v <= i32::MAX as u32)?,
-                )
-            }
+            "modules" if modules.is_none() => modules = Some(value.parse::<u32>().ok()?),
             "movement" if movement.is_none() => movement = Some(value.parse::<u8>().ok()?),
             "state" if state.is_none() => state = Some(value),
             "pid" if pid.is_none() => {
@@ -110,6 +103,9 @@ fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> 
     let Some(updated_ms) = updated_ms else {
         return None;
     };
+    if protocol != Some("6") && modules.is_some_and(|v| v > i32::MAX as u32) {
+        return None;
+    }
     let features = match (protocol, movement) {
         (Some("2"), None) if modules.is_none() => Features::default(),
         (Some(version @ ("3" | "4" | "5" | "6")), Some(flags @ 0..=3))
@@ -220,6 +216,14 @@ pub(crate) struct HudSession {
 }
 
 impl HudSession {
+    #[cfg(test)]
+    pub(crate) fn isolated(path: PathBuf) -> Self {
+        Self {
+            path: Some(path),
+            last: None,
+        }
+    }
+
     pub(crate) fn publish(
         &mut self,
         game: u32,
@@ -409,6 +413,13 @@ mod tests {
         }
         let v5 = v4.replace("protocol=4", "protocol=5");
         let v6 = v5.replace("protocol=5", "protocol=6");
+        assert_eq!(
+            capabilities(&v6.replace("67108865", "2147483648"), 1234, 10001)
+                .unwrap()
+                .modules,
+            Some(1 << 31)
+        );
+        assert!(capabilities(&v6.replace("67108865", "4294967296"), 1234, 10001).is_none());
         assert_eq!(
             capabilities(&v6, 1234, 10001).unwrap().hud,
             HudProtocol::Detailed

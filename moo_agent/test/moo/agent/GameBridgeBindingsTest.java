@@ -54,13 +54,13 @@ public final class GameBridgeBindingsTest {
             }
             Class<?> options = member(bindingsType, bindings, "gameSettings").getType();
             LocalModules local = new LocalModules(minecraft, player.getType(), options);
-            int expected = Integer.MAX_VALUE & ~2;
+            int expected = ~2;
             if (local.supported() != expected) {
                 throw new AssertionError("Optional 1.8.9 mappings differ by 0x"
                         + Integer.toHexString(expected ^ local.supported()));
             }
             int privateOnly = LocalChest.CHEST_STEALER | InventoryTools.REFILL | InventoryTools.INV_MANAGER
-                    | LocalConsumables.AUTO_SOUP | LocalConsumables.AUTO_POT;
+                    | LocalConsumables.AUTO_SOUP | LocalConsumables.AUTO_POT | LocalModules.TIMER;
             if (local.available() != (expected & ~privateOnly)) {
                 throw new AssertionError("Offline features offered without a private world");
             }

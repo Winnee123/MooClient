@@ -984,17 +984,7 @@ unsafe fn pintar_detalle(
                 }
             }
             _ => {
-                let texto = if disponible || m.id == "no_hurt_cam" {
-                    m.descripcion
-                } else if m.solo_local() && m.estado_puente() == "local only" {
-                    "requires a compatible private single-player world with LAN off"
-                } else if m.requiere_puente() && m.estado_puente() == "unavailable" {
-                    "this game version does not expose the required controls"
-                } else if m.requiere_puente() {
-                    "requires the latest MooClient bridge in a loaded world"
-                } else {
-                    "game integration pending"
-                };
+                let texto = m.detalle_estado();
                 let mut rc = Caja::nueva(d.l, d.t + 9, d.r, d.b).rect();
                 let anterior = SelectObject(hdc, f.sub);
                 SetTextColor(hdc, tema.texto_dim);
@@ -1101,32 +1091,47 @@ unsafe fn vista_previa_visual(
     let id = m.id;
     let c = Caja::nueva(r.l + 2, r.t + 68, r.r - 2, (r.b - 60).min(r.t + 266));
     let visual = crate::grafico::tema(cfg.acento);
-    let ajuste = matches!(id, "fullbright" | "anti_debuff");
-    let basico = m.requiere_puente() && crate::modules::hud_basico();
-    let detalle = if m.requiere_puente() && !m.disponible() {
-        match m.estado_puente() {
-            "join world" => "bridge connected. join a world to enable this module.",
-            "starting" => "the game is still loading. waiting for a world.",
-            "unavailable" => "the game did not report support for this module.",
-            "stale" => "the game stopped responding. waiting for a fresh update.",
-            "bridge error" => "the game bridge reported an error. restart Lunar from MooClient.",
-            _ => "close Lunar and its launcher, then select MooClient before starting the game.",
-        }
-    } else if basico {
+    let ajuste = matches!(id, "fullbright" | "anti_debuff" | "timer");
+    let ticks = matches!(
+        id,
+        "fast_mine" | "fast_place" | "no_hit_delay" | "no_use_delay"
+    );
+    let basico = crate::modules::extension(id) & crate::visible::VISUALS != 0
+        && crate::modules::hud_basico();
+    let detalle = if basico && m.disponible() {
         "basic bridge v5. restart Lunar from MooClient for all v6 settings."
     } else {
-        m.descripcion
+        m.detalle_estado()
     };
     escribir(
         hdc,
-        if ajuste { "intensity" } else { "preview" },
+        if ticks {
+            "delay limit"
+        } else if id == "timer" {
+            "client speed"
+        } else if ajuste {
+            "intensity"
+        } else {
+            "preview"
+        },
         Caja::nueva(c.l, c.t - 29, c.r, c.t - 4),
         f.mini,
         tema.texto_dim,
         DT_LEFT,
     );
     pintar_relleno(hdc, c, 12, rgb(29, 28, 36), tema.borde_suave, 1);
-    if ajuste {
+    if ticks {
+        let value = cfg.visuales.get(id, "ticks");
+        let unit = if value == 1 { "tick" } else { "ticks" };
+        escribir(
+            hdc,
+            &format!("{value} {unit}"),
+            c,
+            f.valor,
+            tema.acento_claro,
+            DT_CENTER,
+        );
+    } else if ajuste {
         let op = crate::visuales::opciones(id)[0];
         let v = cfg.visuales.get(id, op.clave);
         escribir(
@@ -1137,7 +1142,7 @@ unsafe fn vista_previa_visual(
             tema.acento_claro,
             DT_CENTER,
         );
-    } else if matches!(id, "notifications" | "mod_overlay" | "gui") {
+    } else if matches!(id, "notifications" | "mod_overlay" | "gui" | "debug") {
         let saved = SaveDC(hdc);
         if saved != 0 {
             IntersectClipRect(hdc, c.l + 2, c.t + 2, c.r - 2, c.b - 2);

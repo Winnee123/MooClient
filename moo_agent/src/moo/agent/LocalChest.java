@@ -1,6 +1,7 @@
 package moo.agent;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.List;
 
@@ -41,7 +42,7 @@ final class LocalChest {
             return;
         }
         try {
-            if (!game.privateSurvival(minecraft, player, screen)) {
+            if (!game.privateSurvival(minecraft, player, screen) || !game.input.focused()) {
                 release();
                 return;
             }
@@ -106,7 +107,7 @@ final class LocalChest {
             // The client tile receives the opening event separately from the GUI.
             if (users == 0) return;
             opened = true;
-            if (!game.idle()) {
+            if (!game.input.idle()) {
                 if (nextSlot > 0) release();
                 else nextClick = nowMs + PAUSE_MS;
                 return;
@@ -134,6 +135,10 @@ final class LocalChest {
                 return;
             }
             release();
+        } catch (InvocationTargetException interruptedWindow) {
+            // Disarm this window. A failing getter or click must never be
+            // retried on the same chest, nor disable all subsequent chests.
+            release();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             release();
             game = null;
@@ -146,7 +151,7 @@ final class LocalChest {
         final Field inventory, open, personal, screenContainer, windowId, slots, upper, lower, slotIndex, count;
         final Method single, server, shared, mode, alive, spectator, reach, trace, blockPos, state, block, id, tile;
         final Method cursor, freeSlot, chestInventory, type, size, matches, stack, limit, shiftClick;
-        final Method focused, keyDown, buttonDown, buttons;
+        final IdleInput input;
 
         Binding(Class<?> mc, Class<?> player, Class<?>[] fixture) throws ReflectiveOperationException {
             String[] names = {"ayr", "xo", "yg", "bez", "aky", "org.lwjgl.opengl.Display",
@@ -160,10 +165,7 @@ final class LocalChest {
             slotType = types[2];
             storageType = types[3];
             tileType = types[4];
-            focused = types[5].getMethod("isActive");
-            keyDown = types[6].getMethod("isKeyDown", int.class);
-            buttonDown = types[7].getMethod("isButtonDown", int.class);
-            buttons = types[7].getMethod("getButtonCount");
+            input = new IdleInput(types[5], types[6], types[7]);
             world = mc.getField("f");
             local = mc.getField("h");
             currentScreen = mc.getField("m");
@@ -236,15 +238,6 @@ final class LocalChest {
             return entity != null && entity.getClass() == tileType ? entity : null;
         }
 
-        boolean idle() throws ReflectiveOperationException {
-            if (!(Boolean) focused.invoke(null)) return false;
-            int count = (Integer) buttons.invoke(null);
-            if (count < 1) return false;
-            for (int i = 0; i < count; i++) if ((Boolean) buttonDown.invoke(null, i)) return false;
-            for (int i = 0; i < 256; i++) if ((Boolean) keyDown.invoke(null, i)) return false;
-            return true;
-        }
-
         boolean valid(List<?> list, int size, Object storage, Object inv) throws ReflectiveOperationException {
             if ((size != 27 && size != 54) || list == null || list.size() != size + 36) return false;
             for (int i = 0; i < list.size(); i++) {
@@ -253,6 +246,31 @@ final class LocalChest {
                 if (slot == null || slot.getClass() != slotType || slotIndex.getInt(slot) != i
                         || !(Boolean) matches.invoke(slot, i < size ? storage : inv, index)) return false;
             }
+            return true;
+        }
+    }
+
+    /** Shared by private inventory actions. Never record or consume input. */
+    static final class IdleInput {
+        private final Method focused, keyDown, buttonDown, buttons;
+
+        IdleInput(Class<?> display, Class<?> keyboard, Class<?> mouse) throws NoSuchMethodException {
+            focused = display.getMethod("isActive");
+            keyDown = keyboard.getMethod("isKeyDown", int.class);
+            buttonDown = mouse.getMethod("isButtonDown", int.class);
+            buttons = mouse.getMethod("getButtonCount");
+        }
+
+        boolean focused() throws ReflectiveOperationException {
+            return (Boolean) focused.invoke(null);
+        }
+
+        boolean idle() throws ReflectiveOperationException {
+            if (!focused()) return false;
+            int count = (Integer) buttons.invoke(null);
+            if (count < 1) return false;
+            for (int i = 0; i < count; i++) if ((Boolean) buttonDown.invoke(null, i)) return false;
+            for (int i = 0; i < 256; i++) if ((Boolean) keyDown.invoke(null, i)) return false;
             return true;
         }
     }

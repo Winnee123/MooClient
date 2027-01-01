@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -27,12 +28,27 @@ final class AgentSettings {
     final int jumpChance, jumpAccuracyMin, jumpAccuracyMax;
     final int fullbrightBrightness, antiDebuffReduction, fullbrightFadeMs;
     final boolean trajectoriesGhost;
+    final DelayLimits delays;
+    final int timerPercent;
+
+    /** Caps on ticks already remaining. The upper bounds preserve ordinary game timing. */
+    static final class DelayLimits {
+        static final DelayLimits DEFAULTS = new DelayLimits(Collections.emptyMap());
+        final int place, mine, miss, use;
+
+        private DelayLimits(Map<String, String> values) {
+            place = number(values, "visual_fast_place_ticks", 1, 1, 4);
+            mine = number(values, "visual_fast_mine_ticks", 1, 1, 5);
+            miss = number(values, "visual_no_hit_delay_ticks", 0, 0, 10);
+            use = number(values, "visual_no_use_delay_ticks", 0, 0, 4);
+        }
+    }
 
     private AgentSettings(long permissions, int aimMode,
                           int[] aim, int jumpDelayMs, int jumpMaxWaitMs,
                           int jumpChance, int jumpAccuracyMin, int jumpAccuracyMax,
                           int fullbrightBrightness, int antiDebuffReduction, int fullbrightFadeMs,
-                          boolean trajectoriesGhost) {
+                          boolean trajectoriesGhost, DelayLimits delays, int timerPercent) {
         this.aimEnabled = (permissions & 1) != 0;
         this.jumpEnabled = (permissions & 2) != 0;
         this.sprintEnabled = (permissions & 4) != 0;
@@ -49,11 +65,13 @@ final class AgentSettings {
         this.antiDebuffReduction = antiDebuffReduction;
         this.fullbrightFadeMs = fullbrightFadeMs;
         this.trajectoriesGhost = trajectoriesGhost;
+        this.delays = delays;
+        this.timerPercent = timerPercent;
     }
 
     static AgentSettings disabled() {
         return new AgentSettings(0, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180, 100, 100, 100,
-                1000, 100, 0, false);
+                1000, 100, 0, false, DelayLimits.DEFAULTS, 100);
     }
 
     static AgentSettings parse(String text, long permissions) {
@@ -92,7 +110,8 @@ final class AgentSettings {
                 number(values, "visual_fullbright_brightness", 1000, 100, 1000),
                 number(values, "visual_anti_debuff_reduction", 100, 10, 100),
                 number(values, "visual_fullbright_fade_ms", 0, 0, 2000),
-                number(values, "visual_trajectories_ghost", 0, 0, 1) != 0);
+                number(values, "visual_trajectories_ghost", 0, 0, 1) != 0, new DelayLimits(values),
+                number(values, "visual_timer_percent", 100, 25, 200));
     }
 
     boolean sameAimConfiguration(AgentSettings other) {
@@ -190,7 +209,7 @@ final class AgentSettings {
                 long owner = Long.parseLong(fields.group(1));
                 long game = Long.parseLong(fields.group(2));
                 long modules = fields.group(7) == null ? 0 : Long.parseLong(fields.group(7));
-                if (modules > Integer.MAX_VALUE) return 0;
+                if (modules > 0xffff_ffffL) return 0;
                 long updated = Long.parseLong(fields.group(8));
                 if (owner <= 0 || owner > 0xffff_ffffL || game != gamePid
                         || updated > nowMs || nowMs - updated > MAX_LEASE_AGE_MS) return 0;

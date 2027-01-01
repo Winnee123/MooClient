@@ -10,6 +10,7 @@ public final class LocalConsumablesTest {
         potions();
         manual();
         guards();
+        changingTarget();
         System.out.println("LocalConsumablesTest passed");
     }
 
@@ -150,6 +151,32 @@ public final class LocalConsumablesTest {
         timeout.expect(0, false);
     }
 
+    private static void changingTarget() {
+        Game g = new Game();
+        g.s.a = Target.BLOCK;
+        g.run(SOUP);
+        g.s.a = null;
+        g.tick(700, SOUP);
+        g.s.a = Target.MISS;
+        g.tick(750, SOUP);
+        g.tick(1199, SOUP);
+        g.expect(0, false);
+        g.tick(1200, SOUP);
+        g.expect(2, true);
+        g.h.unavailable = true;
+        g.tick(1300, SOUP);
+        g.expect(0, false);
+        g.h.unavailable = false;
+        g.tick(2000, SOUP);
+        g.expect(0, false);
+        check(g.helper.supported() == (SOUP | POT), "Transient read disabled both modules");
+        g.h.hungry = false;
+        g.tick(2100, SOUP);
+        g.h.hungry = true;
+        g.tick(2300, SOUP);
+        g.expect(2, true);
+    }
+
     private static void blocked(java.util.function.Consumer<Game> change) {
         Game g = new Game();
         change.accept(g);
@@ -190,11 +217,14 @@ public final class LocalConsumablesTest {
         public Inventory bi = new Inventory();
         public Capabilities bA = new Capabilities();
         float hp = 20, max = 20;
-        boolean hungry = true, spectator;
+        boolean hungry = true, spectator, unavailable;
         Stack inUse;
         public boolean ai() { return hp > 0; }
         public boolean v() { return spectator; }
-        public Stack bQ() { return inUse; }
+        public Stack bQ() {
+            if (unavailable) throw new IllegalStateException("changing item");
+            return inUse;
+        }
         public boolean j(boolean force) { return force || hungry; }
         public float bn() { return hp; }
         public float bu() { return max; }

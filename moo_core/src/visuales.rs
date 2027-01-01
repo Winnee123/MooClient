@@ -46,6 +46,27 @@ const SHADOW: Opcion = opcion("shadow", "text shadow", Switch, 0);
 
 pub const ESQUEMAS: &[(&str, &[Opcion])] = &[
     (
+        "timer",
+        &[opcion("percent", "client clock", Barra(25, 200, "%"), 100)],
+    ),
+    (
+        "fast_mine",
+        &[opcion("ticks", "block delay", Barra(1, 5, " ticks"), 1)],
+    ),
+    (
+        "fast_place",
+        &[opcion("ticks", "placement delay", Barra(1, 4, " ticks"), 1)],
+    ),
+    (
+        "no_hit_delay",
+        &[opcion("ticks", "miss delay", Barra(0, 10, " ticks"), 0)],
+    ),
+    (
+        "no_use_delay",
+        &[opcion("ticks", "use delay", Barra(0, 4, " ticks"), 0)],
+    ),
+    ("debug", &[opcion("frames", "visuals status", Switch, 1)]),
+    (
         "player_esp",
         &[
             opcion(
@@ -653,7 +674,7 @@ impl Monitor {
         } else {
             match estado {
                 Some("ok") => None,
-                Some("camera") => Some("visuals · switch to first person"),
+                Some("camera") => Some("camera unavailable · try first person"),
                 Some("projection") => Some("visuals · camera unavailable"),
                 Some("entities") => Some("visuals · entity read failed"),
                 Some("blocks") => Some("visuals · block read failed"),

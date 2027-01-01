@@ -304,8 +304,16 @@ pub fn layout_hud(w: i32, h: i32, cfg: &Config) -> HudLayout {
             ElementoHud::Debug,
             w,
             h,
-            168,
-            30,
+            if cfg.visuales.on("debug", "frames") {
+                300
+            } else {
+                168
+            },
+            if cfg.visuales.on("debug", "frames") {
+                56
+            } else {
+                30
+            },
             MARGEN,
             MARGEN + ALTO_WATERMARK + 6,
         ),
@@ -782,6 +790,7 @@ pub unsafe fn pintar_hud(
     hover_hud: Option<ElementoHud>,
     arrastrando: Option<ElementoHud>,
     cps: [usize; 2],
+    estado_visual: Option<&str>,
     aviso: Option<&str>,
     panel: Option<Caja>,
 ) {
@@ -817,7 +826,7 @@ pub unsafe fn pintar_hud(
 
     if cfg.activo("debug") && se_ve(layout.debug) {
         let label = format!("cps   {} / {}   ·   {} × {}", cps[0], cps[1], w, h);
-        unsafe { etiqueta(hdc, layout.debug, &label, &tema) };
+        diagnostico(hdc, layout.debug, &label, estado_visual, &tema);
     }
     if let Some(label) = aviso.or_else(|| {
         (editable && panel.is_none() && cfg.activo("notifications")).then_some("notifications")
@@ -881,6 +890,18 @@ pub unsafe fn vista_previa(hdc: HDC, c: Caja, cfg: &Config, id: &str) {
             [12, 3],
             [true, false, false, true, true, true, false],
         );
+    } else if id == "debug" {
+        let info = cfg
+            .visuales
+            .on(id, "frames")
+            .then_some("ok · players 1 · blocks 1");
+        diagnostico(
+            hdc,
+            centrar(300, if info.is_some() { 56 } else { 30 }),
+            "cps   0 / 0   ·   1280 × 720",
+            info,
+            &tema(cfg.acento),
+        );
     } else if id == AVISOS {
         let (w, h) = medidas_aviso(cfg);
         notificacion(hdc, centrar(w, h), "fullbright · enabled", cfg);
@@ -890,6 +911,30 @@ pub unsafe fn vista_previa(hdc: HDC, c: Caja, cfg: &Config, id: &str) {
         let alto = m.ajustar(&mut items, c.alto() - 8);
         dibujar_arraylist(hdc, centrar(m.ancho, alto), &items, cfg, None);
     }
+}
+
+unsafe fn diagnostico(hdc: HDC, caja: Caja, label: &str, status: Option<&str>, tema: &Tema) {
+    let Some(status) = status else {
+        return etiqueta(hdc, caja, label, tema);
+    };
+    pintar_relleno(hdc, caja, 8, tema.fondo2, tema.borde, 1);
+    let mid = (caja.t + caja.b) / 2;
+    escribir(
+        hdc,
+        label,
+        Caja::nueva(caja.l + 4, caja.t + 3, caja.r - 4, mid),
+        fuentes_hud().chico,
+        tema.texto,
+        DT_CENTER,
+    );
+    escribir(
+        hdc,
+        status,
+        Caja::nueva(caja.l + 4, mid, caja.r - 4, caja.b - 3),
+        fuentes_hud().chico,
+        tema.acento_claro,
+        DT_CENTER,
+    );
 }
 
 pub unsafe fn etiqueta(hdc: HDC, caja: Caja, label: &str, tema: &Tema) {

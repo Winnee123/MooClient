@@ -9,6 +9,17 @@ public final class AgentSettingsTest {
     public static void main(String[] args) throws Exception {
         AgentSettings defaults = AgentSettings.disabled();
         check(!defaults.aimEnabled && !defaults.jumpEnabled, "defaults must be disabled");
+        checkDelayLimits(defaults, 1, 1, 0, 0);
+        checkDelayLimits(AgentSettings.parse("{}", 0), 1, 1, 0, 0);
+        checkDelayLimits(AgentSettings.parse("{\"visual_fast_place_ticks\":2,\"visual_fast_mine_ticks\":3,"
+                + "\"visual_no_hit_delay_ticks\":7,\"visual_no_use_delay_ticks\":1}", 0), 2, 3, 7, 1);
+        checkDelayLimits(AgentSettings.parse("{\"visual_fast_place_ticks\":0,\"visual_fast_mine_ticks\":-1,"
+                + "\"visual_no_hit_delay_ticks\":-1,\"visual_no_use_delay_ticks\":-4}", 0), 1, 1, 0, 0);
+        checkDelayLimits(AgentSettings.parse("{\"visual_fast_place_ticks\":5,\"visual_fast_mine_ticks\":6,"
+                + "\"visual_no_hit_delay_ticks\":11,\"visual_no_use_delay_ticks\":5}", 0), 4, 5, 10, 4);
+        checkDelayLimits(AgentSettings.parse("{\"visual_fast_place_ticks\":false,\"visual_fast_mine_ticks\":\"3\","
+                + "\"visual_no_hit_delay_ticks\":true,\"visual_no_use_delay_ticks\":999999999999}", 0),
+                1, 1, 0, 0);
 
         AgentSettings enabled = AgentSettings.parse("{\"mod_aim_assist\":true,"
                 + "\"aim_modo\":\"human\",\"aim_human_fov\":27,"
@@ -111,7 +122,11 @@ public final class AgentSettingsTest {
             String extended = movement.replace("updated_ms=", "modules=1073741825\nupdated_ms=");
             AgentSettings extras = AgentSettings.parse("{}", AgentSettings.Watcher.permissions(extended, 10000, 1234));
             check(extras.modules == 1073741825 && extras.sprintEnabled, "high and low module bits");
-            for (String invalid : new String[]{"-1", "2147483648", "no", "2\nmodules=1"}) {
+            long timer = AgentSettings.Watcher.permissions(extended.replace("1073741825", "2147483649"), 10000, 1234);
+            AgentSettings clock = AgentSettings.parse("{\"visual_timer_percent\":72}", timer);
+            check(clock.modules == (Integer.MIN_VALUE | 1) && clock.timerPercent == 72, "unsigned timer flag");
+            check(AgentSettings.disabled().timerPercent == 100, "inactive timer");
+            for (String invalid : new String[]{"-1", "4294967296", "no", "2\nmodules=1"}) {
                 check(AgentSettings.Watcher.permissions(extended.replace("1073741825", invalid), 10000, 1234)
                         == 0, "invalid module permission");
             }
@@ -152,6 +167,13 @@ public final class AgentSettingsTest {
     private static String session(long updated, long pid, int aim, int jump) {
         return "active=1\npid=42\ngame_pid=" + pid + "\naim=" + aim + "\njump=" + jump
                 + "\nupdated_ms=" + updated + "\n";
+    }
+
+    private static void checkDelayLimits(AgentSettings settings, int place, int mine, int miss, int use) {
+        AgentSettings.DelayLimits limits = settings.delays;
+        check(limits.place == place && limits.mine == mine && limits.miss == miss && limits.use == use,
+                "unexpected delay limits");
+        check(settings.modules == 0, "a saved delay must not enable any module");
     }
 
     private static void check(boolean condition, String message) {

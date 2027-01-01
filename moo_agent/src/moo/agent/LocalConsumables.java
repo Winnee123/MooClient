@@ -1,6 +1,7 @@
 package moo.agent;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 /** Holds the ordinary Use binding in a private integrated world, on the client thread. */
@@ -84,12 +85,12 @@ final class LocalConsumables {
                 }
                 return;
             }
-            if (inUse != null || game.pressed.getBoolean(use)) {
+            if (inUse != null || game.pressed.getBoolean(use) || !game.clear(minecraft)) {
                 readyAt = nowMs + IDLE_MS;
                 return;
             }
             int wanted = needed & ~attempted;
-            if (wanted == 0 || nowMs < readyAt || !game.clear(minecraft)) return;
+            if (wanted == 0 || nowMs < readyAt) return;
 
             // Prefer healing, then food. Inspect only the nine visible slots.
             int choice = -1;
@@ -111,6 +112,11 @@ final class LocalConsumables {
             started = nowMs;
             if (choice != slot) game.selected.setInt(inv, choice);
             game.pressed.setBoolean(use, true);
+        } catch (InvocationTargetException transientSample) {
+            // A changing stack or use state interrupts this attempt. Keep
+            // the episode guard so it cannot restart on the next sample.
+            stop();
+            readyAt = nowMs + IDLE_MS;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             release();
             game = null;
@@ -211,7 +217,8 @@ final class LocalConsumables {
 
         boolean clear(Object mc) throws ReflectiveOperationException {
             Object target = hit.get(mc);
-            return target != null && "MISS".equals(((Enum<?>) hitType.get(target)).name());
+            Object type = target == null ? null : hitType.get(target);
+            return type instanceof Enum && "MISS".equals(((Enum<?>) type).name());
         }
 
         boolean manual(Object key) throws ReflectiveOperationException {

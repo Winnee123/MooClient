@@ -74,14 +74,7 @@ impl BridgeStatus {
                 "protocol" if protocol.is_none() => {
                     protocol = Some(value.parse::<u32>().ok().filter(|&version| version > 0)?)
                 }
-                "modules" if modules.is_none() => {
-                    modules = Some(
-                        value
-                            .parse::<u32>()
-                            .ok()
-                            .filter(|v| *v <= i32::MAX as u32)?,
-                    )
-                }
+                "modules" if modules.is_none() => modules = Some(value.parse::<u32>().ok()?),
                 "movement" if movement.is_none() => {
                     movement = Some(value.parse::<u8>().ok().filter(|&flags| flags <= 3)?)
                 }
@@ -97,6 +90,7 @@ impl BridgeStatus {
             }
         }
         if matches!(protocol, Some(3..=BRIDGE_PROTOCOL)) != movement.is_some()
+            || (protocol != Some(6) && modules.is_some_and(|v| v > i32::MAX as u32))
             || matches!(protocol, Some(4..=BRIDGE_PROTOCOL)) != modules.is_some()
         {
             return None;
@@ -222,6 +216,8 @@ mod tests {
     #[test]
     fn parses_ready_heartbeat_and_rejects_stale_or_incomplete() {
         let text = format!("protocol=6\nmovement=3\nmodules=65\n{LEGACY}");
+        assert!(BridgeStatus::parse(&text.replace("modules=65", "modules=4294967295")).is_some());
+        assert!(BridgeStatus::parse(&text.replace("modules=65", "modules=4294967296")).is_none());
         let status = BridgeStatus::parse(&text).unwrap();
         assert_eq!(status.protocol, BRIDGE_PROTOCOL);
         assert!(!status.outdated(1005, &[42]));

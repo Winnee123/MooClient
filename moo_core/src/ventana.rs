@@ -13,11 +13,11 @@ use std::{
 use windows_sys::{
     core::w,
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_FAILED, WPARAM},
         Graphics::Gdi::{
-            BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
-            GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode, BITMAPINFO, BITMAPINFOHEADER,
-            BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY, TRANSPARENT,
+            ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
+            GetDC, ReleaseDC, SelectObject, SetBkMode, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -29,11 +29,11 @@ use windows_sys::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
                 GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
                 IsWindowVisible, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW,
-                RegisterClassExW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongW,
-                SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, GWL_EXSTYLE,
-                HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, LWA_COLORKEY, MSG, MWMO_INPUTAVAILABLE,
-                PM_REMOVE, QS_ALLINPUT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-                WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+                RegisterClassExW, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow,
+                TranslateMessage, UnregisterClassW, UpdateLayeredWindow, GWL_EXSTYLE, HWND_TOPMOST,
+                IDC_ARROW, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SWP_FRAMECHANGED,
+                SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, ULW_COLORKEY, WM_CHAR,
+                WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
                 WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WNDCLASSEXW,
                 WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
                 WS_EX_TRANSPARENT, WS_POPUP,
@@ -112,6 +112,34 @@ impl Buffer {
         let (w, h) = self.medidas;
         unsafe { std::slice::from_raw_parts_mut(self.bits, w as usize * h as usize * 4) }
     }
+
+    // Publish pixels and transparency in a single operation. Switching from
+    // the menu must not leave its opacity or an empty redirected DC on screen.
+    unsafe fn presentar(&self, hwnd: HWND, menu: bool, editor: bool) -> Result<(), String> {
+        let (cx, cy) = self.medidas;
+        let origen = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: if editor { 170 } else { 212 },
+            AlphaFormat: 0,
+        };
+        let ok = UpdateLayeredWindow(
+            hwnd,
+            null_mut(),
+            null(),
+            &SIZE { cx, cy },
+            self.dc,
+            &origen,
+            CLAVE,
+            if menu { &blend } else { null() },
+            if menu { ULW_ALPHA } else { ULW_COLORKEY },
+        );
+        if ok == 0 {
+            return Err(error("UpdateLayeredWindow"));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Buffer {
@@ -138,7 +166,6 @@ struct Ventana {
     imgui: ImguiRenderer,
     app: App,
     interactiva: bool,
-    editando: bool,
     con_foco: bool,
     shift: bool,
     captura: bool,
@@ -223,7 +250,6 @@ impl Ventana {
             imgui,
             app,
             interactiva: false,
-            editando: false,
             con_foco: false,
             shift: false,
             captura: false,
@@ -270,10 +296,11 @@ impl Ventana {
             GdiFlush();
             self.imgui
                 .render(mem.pixels(), w, h, |ui| self.app.pintar_imgui(ui, w, h));
-            if BitBlt(dc, 0, 0, w, h, mem.dc, 0, 0, SRCCOPY) == 0 {
-                return Err(error("BitBlt"));
-            }
-            Ok(())
+            mem.presentar(
+                self.hwnd,
+                self.app.st.menu_abierto,
+                self.app.st.editando_hud || self.app.st.arrastre.is_some(),
+            )
         })();
         ReleaseDC(self.hwnd, dc);
         resultado
@@ -317,10 +344,6 @@ impl Ventana {
             if SetWindowLongW(self.hwnd, GWL_EXSTYLE, estilo as i32) == 0 {
                 return Err(error("SetWindowLongW"));
             }
-            // Al cerrar, activa la transparencia antes de volver a pintar la clave.
-            if !menu && SetLayeredWindowAttributes(self.hwnd, CLAVE, 255, LWA_COLORKEY) == 0 {
-                return Err(error("SetLayeredWindowAttributes"));
-            }
         }
         if cambio || transicion {
             let flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED;
@@ -332,15 +355,6 @@ impl Ventana {
         if self.app.tick(pid, fin) || self.repintar || cambio || transicion {
             self.pintar(w, h)?;
             self.repintar = false;
-        }
-        let editor = self.app.st.editando_hud || self.app.st.arrastre.is_some();
-        if menu && (transicion || editor != self.editando) {
-            // En el editor el juego sigue visible como referencia para colocar el HUD.
-            let alfa = if editor { 170 } else { 212 };
-            if SetLayeredWindowAttributes(self.hwnd, 0, alfa, LWA_ALPHA) == 0 {
-                return Err(error("SetLayeredWindowAttributes"));
-            }
-            self.editando = editor;
         }
         if transicion {
             if menu {
@@ -449,6 +463,47 @@ impl Ventana {
             }
         }
         self.repintar = true;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn capas_del_hud_y_menu_se_presentan_en_la_misma_ventana() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    // Exercise the native presentation path on a never-shown window. No input
+    // focus or game process is required, even for the menu transitions.
+    unsafe {
+        let hwnd = CreateWindowExW(
+            HUD,
+            w!("STATIC"),
+            w!("MooClient test"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        let dc = GetDC(hwnd);
+        let mut buffer = Buffer::crear(dc, 1280, 720).unwrap();
+        ReleaseDC(hwnd, dc);
+        for (menu, editor) in [(false, false), (true, false), (true, true), (false, false)] {
+            assert_ne!(
+                SetWindowLongW(hwnd, GWL_EXSTYLE, if menu { CAPA } else { HUD } as i32),
+                0
+            );
+            buffer.pixels().fill(if menu { 40 } else { 255 });
+            buffer.presentar(hwnd, menu, editor).unwrap();
+            let mut r = RECT::default();
+            assert_ne!(GetWindowRect(hwnd, &mut r), 0);
+            assert_eq!((r.right - r.left, r.bottom - r.top), (1280, 720));
+            assert_eq!(IsWindowVisible(hwnd), 0);
+        }
+        DestroyWindow(hwnd);
     }
 }
 

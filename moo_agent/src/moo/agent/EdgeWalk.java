@@ -2,6 +2,7 @@ package moo.agent;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.List;
@@ -14,6 +15,7 @@ final class EdgeWalk {
     private Keys keys;
     private BlockUse blockUse;
     private Object ownedKey, owner, ownerWorld;
+    private boolean yielded;
 
     EdgeWalk(Class<?> minecraft, Class<?> player, Class<?> settings) {
         this(minecraft, player, settings, null);
@@ -53,7 +55,7 @@ final class EdgeWalk {
             // An already-active binding can belong to the player or to toggle sneak.
             if (ownedKey == null && keys.down(sneak)) return;
             if (keys.physical(sneak)) {
-                forget();
+                if (ownedKey != null) yielded = true;
                 return;
             }
             int forward = keys.axis(settings, keys.forward, keys.back);
@@ -62,12 +64,22 @@ final class EdgeWalk {
             if (!assist && forward < 0 && blockUse != null && (enabled & BRIDGE_ASSIST) != 0) {
                 try {
                     assist = blockUse.placing(keys, player, settings);
+                } catch (InvocationTargetException transientStack) {
+                    // A changing held stack can fail for one sample.
+                    release();
+                    return;
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                     blockUse = null;
                 }
             }
             if (!assist || (forward == 0 && left == 0) || !keys.atLedge(player, world, forward, left)) {
                 release();
+                return;
+            }
+            // If the player or another control cancelled our hold, wait until
+            // this ledge approach ends before taking ownership again.
+            if (ownedKey != null) {
+                if (!keys.down(sneak)) yielded = true;
                 return;
             }
             // Avoid global key-code dispatch. A remapped key may have other actions.
@@ -77,6 +89,9 @@ final class EdgeWalk {
                 owner = player;
                 ownerWorld = world;
             }
+        } catch (InvocationTargetException transientSample) {
+            // Treat a missing collision/input sample as unknown ground.
+            release();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             release();
             keys = null;
@@ -85,6 +100,10 @@ final class EdgeWalk {
 
     void release() {
         if (ownedKey == null) return;
+        if (yielded) {
+            forget();
+            return;
+        }
         boolean manual = false;
         try {
             manual = keys.physical(ownedKey);
@@ -102,6 +121,7 @@ final class EdgeWalk {
 
     private void forget() {
         ownedKey = owner = ownerWorld = null;
+        yielded = false;
     }
 
     private static final class Keys {

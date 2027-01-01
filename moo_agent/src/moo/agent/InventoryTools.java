@@ -1,6 +1,7 @@
 package moo.agent;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.List;
 
@@ -11,28 +12,35 @@ final class InventoryTools {
     private static final long INTERVAL_MS = 200L;
 
     private Binding game;
-    private Object activeScreen, activePlayer;
+    private LocalChest.IdleInput input;
+    private Object activeScreen, activePlayer, interruptedScreen;
     private long lastCheck;
 
     InventoryTools(Class<?> minecraft, Class<?> player) {
-        this(minecraft, player, null, null, null);
+        this(minecraft, player, null, null, null, null);
     }
 
     // The fixture supplies its own vanilla-shaped classes without loading a game.
-    InventoryTools(Class<?> minecraft, Class<?> player, Class<?> screen, Class<?> container, Class<?> slot) {
+    InventoryTools(Class<?> minecraft, Class<?> player, Class<?> screen, Class<?> container, Class<?> slot,
+                   Class<?> controls) {
         try {
             ClassLoader loader = minecraft.getClassLoader();
             game = new Binding(minecraft, player,
                     screen != null ? screen : Class.forName("azc", false, loader),
                     container != null ? container : Class.forName("xy", false, loader),
                     slot != null ? slot : Class.forName("yg", false, loader));
+            input = controls == null
+                    ? new LocalChest.IdleInput(Class.forName("org.lwjgl.opengl.Display", false, loader),
+                        Class.forName("org.lwjgl.input.Keyboard", false, loader),
+                        Class.forName("org.lwjgl.input.Mouse", false, loader))
+                    : new LocalChest.IdleInput(controls, controls, controls);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             // An unknown screen or inventory layout cannot be operated safely.
         }
     }
 
     int supported() {
-        return game == null ? 0 : REFILL | INV_MANAGER;
+        return game == null || input == null ? 0 : REFILL | INV_MANAGER;
     }
 
     boolean privateWorld(Object minecraft) {
@@ -45,7 +53,7 @@ final class InventoryTools {
     }
 
     void release() {
-        activeScreen = activePlayer = null;
+        activeScreen = activePlayer = interruptedScreen = null;
     }
 
     void tick(Object minecraft, Object player, Object screen, int enabled, long nowMs) {
@@ -54,8 +62,10 @@ final class InventoryTools {
             release();
             return;
         }
+        if (screen == interruptedScreen) return;
+        interruptedScreen = null;
         try {
-            if (!game.ready(minecraft, player, screen)) {
+            if (!game.ready(minecraft, player, screen) || !input.focused()) {
                 release();
                 return;
             }
@@ -67,14 +77,20 @@ final class InventoryTools {
             }
             if (nowMs - lastCheck < INTERVAL_MS) return;
             lastCheck = nowMs;
+            if (!input.idle()) return;
             Object inventory = game.inventory.get(player);
             List<?> slots = game.checkedSlots(screen, inventory);
             if (slots == null) return;
             if ((enabled & REFILL) != 0 && refill(slots)) return;
             if ((enabled & INV_MANAGER) != 0) compact(minecraft, slots, game.selected.getInt(inventory));
+        } catch (InvocationTargetException interruptedWindow) {
+            release();
+            interruptedScreen = screen;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             release();
-            game = null;
+            // Inventory swaps failed. Other private modules still need
+            // the independently checked private-world condition.
+            input = null;
         }
     }
 
@@ -120,6 +136,7 @@ final class InventoryTools {
                 if (count <= 0 || count > (Integer) game.limit.invoke(stack)) return;
                 game.swap(activeScreen, slots, i, spare);
                 if (!game.ready(minecraft, activePlayer, activeScreen)
+                        || !input.idle() || selected != game.selected.getInt(game.inventory.get(activePlayer))
                         || slots != game.checkedSlots(activeScreen, game.inventory.get(activePlayer))) return;
                 Object moved = game.stack.invoke(slots.get(spare));
                 if (moved != null && count == game.count.getInt(moved) && game.sameKind(stack, moved)
@@ -135,7 +152,7 @@ final class InventoryTools {
         final Class<?> screenType, containerType, slotType;
         final Field currentScreen, localPlayer, inventory, baseContainer, openContainer, selected;
         final Field screenContainer, windowId, slots, slotInventory, slotId, count;
-        final Method singleplayer, server, shared, cursor, stack, limit, sameItem, sameTags, mouseClick;
+        final Method singleplayer, server, shared, cursor, stack, limit, sameItem, sameTags, mouseClick, matches;
 
         Binding(Class<?> mc, Class<?> player, Class<?> screen, Class<?> container, Class<?> slot)
                 throws ReflectiveOperationException {
@@ -157,6 +174,7 @@ final class InventoryTools {
             slots = container.getField("c");
             slotInventory = slot.getField("d");
             slotId = slot.getField("e");
+            matches = slot.getMethod("a", slotInventory.getType(), int.class);
             stack = slot.getMethod("d");
             Class<?> itemStack = stack.getReturnType();
             count = itemStack.getField("b");
@@ -187,7 +205,7 @@ final class InventoryTools {
             for (int i = PACK; i < END; i++) {
                 Object slot = list.get(i);
                 if (slot == null || slot.getClass() != slotType || slotInventory.get(slot) != inv
-                        || slotId.getInt(slot) != i) return null;
+                        || slotId.getInt(slot) != i || !(Boolean) matches.invoke(slot, inv, i % 36)) return null;
             }
             return list;
         }

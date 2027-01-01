@@ -130,6 +130,7 @@ pub const EXTENSIONES: &[&str] = &[
     "chest_esp",     // 28
     "auto_soup",     // 29
     "auto_pot",      // 30
+    "timer",         // 31, protocolo 6, solo en partida privada
 ];
 
 pub fn extension(id: &str) -> u32 {
@@ -181,7 +182,7 @@ impl Modulo {
     }
 
     fn visual_del_puente(&self) -> bool {
-        extension(self.id) != 0 && !crate::visuales::opciones(self.id).is_empty()
+        extension(self.id) & crate::visible::VISUALS != 0
     }
 
     pub fn disponible(&self) -> bool {
@@ -202,7 +203,7 @@ impl Modulo {
     pub fn solo_local(&self) -> bool {
         matches!(
             self.id,
-            "auto_pot" | "auto_soup" | "refill" | "inv_manager" | "chest_stealer"
+            "auto_pot" | "auto_soup" | "refill" | "inv_manager" | "chest_stealer" | "timer"
         )
     }
 
@@ -218,6 +219,24 @@ impl Modulo {
             }
             Some(_) if self.solo_local() => "local only",
             Some(_) => "unavailable",
+        }
+    }
+
+    pub fn detalle_estado(&self) -> &'static str {
+        if self.disponible() || self.id == "no_hurt_cam" {
+            return self.descripcion;
+        }
+        if !self.requiere_puente() {
+            return "not implemented in standalone MooClient. restarting Lunar will not enable this module.";
+        }
+        match self.estado_puente() {
+            "join world" => "bridge connected. join a world to enable this module.",
+            "starting" => "the game is still loading. waiting for a world.",
+            "unavailable" => "the game did not report support for this module.",
+            "local only" => "requires a compatible private single-player world with LAN off.",
+            "stale" => "the game stopped responding. waiting for a fresh update.",
+            "bridge error" => "the game bridge reported an error. restart Lunar from MooClient.",
+            _ => "close Lunar and its launcher, then select MooClient before starting the game.",
         }
     }
 }
@@ -403,7 +422,7 @@ pub static MODULOS: [Modulo; 69] = [
     Modulo {
         id: "player_esp",
         nombre: "player esp",
-        descripcion: "marks visible players in first person.",
+        descripcion: "marks visible players. use first person if F5 camera data is unavailable.",
         categoria: Categoria::Visual,
     },
     Modulo {
@@ -563,7 +582,7 @@ pub static MODULOS: [Modulo; 69] = [
     Modulo {
         id: "debug",
         nombre: "debug",
-        descripcion: "shows left/right CPS and game resolution on the HUD.",
+        descripcion: "shows CPS, resolution and visual frame status on the HUD.",
         categoria: Categoria::Utility,
     },
     Modulo {
@@ -629,7 +648,8 @@ pub static MODULOS: [Modulo; 69] = [
     Modulo {
         id: "timer",
         nombre: "timer",
-        descripcion: "modifies the speed the game runs at.",
+        descripcion:
+            "adjust the client clock in a private single-player world. server ticks stay unchanged.",
         categoria: Categoria::Utility,
     },
     Modulo {

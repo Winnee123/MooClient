@@ -119,6 +119,13 @@ fn reservar_hud(dir: &Path) -> io::Result<fs::File> {
         })
 }
 
+#[cfg(test)]
+fn carpeta() -> PathBuf {
+    // The test runner must not take the desktop HUD lock or load live preferences.
+    std::env::temp_dir().join(format!("moo-core-test-{}", std::process::id()))
+}
+
+#[cfg(not(test))]
 fn carpeta() -> PathBuf {
     std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
@@ -680,6 +687,9 @@ impl App {
             st.hover_hud,
             st.arrastre.map(|a| a.elemento),
             self.clics.botones.each_ref().map(VecDeque::len),
+            (st.config.activo("debug") && st.config.visuales.on("debug", "frames"))
+                .then(|| self.scene.resumen())
+                .as_deref(),
             aviso,
             (st.menu_abierto && !solo_hud).then(|| panel::layout_panel(w, h).panel),
         );

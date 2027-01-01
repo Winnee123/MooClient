@@ -79,6 +79,34 @@ public final class LocalChestTest {
         late.tick(1000);
         late.tick(1400);
         check(late.clicks == 0, "stale observation");
+        Game background = new Game();
+        background.tick(0);
+        background.open(27);
+        background.tick(50);
+        Input.focus = false;
+        background.tick(300);
+        Input.focus = true;
+        background.tick(700);
+        check(background.clicks == 0, "resumed a stale chest after returning to the window");
+        Game changed = new Game();
+        changed.tick(0);
+        changed.open(27);
+        changed.tick(50);
+        changed.f.unavailable = true;
+        changed.tick(300);
+        changed.f.unavailable = false;
+        changed.tick(600);
+        check(changed.clicks == 0 && changed.helper.supported() == 131072,
+                "resumed a failed chest or disabled the adapter");
+        changed.m = null;
+        changed.h.bk = changed.h.bj;
+        changed.r = true;
+        changed.f.chest.l = 0;
+        changed.tick(700);
+        changed.open(27);
+        changed.tick(750);
+        changed.tick(1000);
+        check(changed.clicks == 1, "failed to recover after reopening the chest");
     }
 
     private static void blocked(Consumer<Game> change) {
@@ -171,7 +199,11 @@ public final class LocalChestTest {
     static final class World {
         State state = new State();
         Chest chest = new Chest();
-        public State p(Integer pos) { return state; }
+        boolean unavailable;
+        public State p(Integer pos) {
+            if (unavailable) throw new IllegalStateException("changing block");
+            return state;
+        }
         public Chest s(Integer pos) { return chest; }
     }
     static final class State { Block block = new Block(); public Block c() { return block; } }

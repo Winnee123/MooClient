@@ -32,6 +32,14 @@ fn comprobar_hud(protocol: u32) {
         crate::bridge::epoch_ms()
     ));
     fs::create_dir(&dir).unwrap();
+    let app_dir = dir.join("MooClient");
+    fs::create_dir(&app_dir).unwrap();
+    let mut session = crate::bridge::HudSession::isolated(app_dir.join("session.status"));
+    fs::write(
+        app_dir.join("config.json"),
+        crate::config::Config::default().a_json(),
+    )
+    .unwrap();
     let mut child = Command::new(java)
         .current_dir(&dir)
         .env("APPDATA", &dir)
@@ -74,6 +82,18 @@ fn comprobar_hud(protocol: u32) {
             child.wait().unwrap();
             break None;
         }
+        if !legacy {
+            session
+                .publish(
+                    pid,
+                    crate::bridge::Permissions {
+                        modules: if received { 0 } else { mask },
+                        ..Default::default()
+                    },
+                    now,
+                )
+                .unwrap();
+        }
         screen.update_for_protocol(child.id(), mask, now, legacy);
         if !received
             && screen.status() == Some("ok")
@@ -86,6 +106,7 @@ fn comprobar_hud(protocol: u32) {
         thread::sleep(Duration::from_millis(10));
     };
     modules::actualizar_puente(None);
+    session.stop().unwrap();
     let root = temp.canonicalize().unwrap();
     assert_eq!(dir.canonicalize().unwrap().parent(), Some(root.as_path()));
     fs::remove_dir_all(&dir).unwrap();

@@ -1,6 +1,6 @@
 # Módulos de MooClient para Lunar 1.8.9
 
-El menú contiene 69 entradas. Cinco se ejecutan en el escritorio y 34 usan el puente. De las 34, cinco solo están disponibles en un mundo privado. Las otras 30 entradas del catálogo siguen sin implementación compatible. La lista conserva los nombres del menú.
+El menú contiene 69 entradas. Cinco se ejecutan en el escritorio y 35 usan el puente. De las 35, seis solo están disponibles en un mundo privado. Las otras 29 entradas del catálogo siguen sin implementación compatible. La lista conserva los nombres del menú.
 
 Usa el perfil 1.8.9 estándar sin Forge. Pulsa el interruptor para activar una función y haz clic derecho en su nombre para ver sus detalles. Al entrar en un mundo, el puente comunica al HUD qué funciones reconoce. Para evitar órdenes involuntarias, los controles de juego y los marcadores arrancan apagados. Los ajustes y posiciones del HUD se conservan. Consulta la [guía de arranque](MooClient.md).
 
@@ -23,7 +23,7 @@ Usa el perfil 1.8.9 estándar sin Forge. Pulsa el interruptor para activar una f
 | GUI | Abre el editor de los elementos del HUD. |
 | Mod Overlay | Muestra la lista de módulos encendidos. |
 | Notifications | Avisa al cambiar interruptores, también con la tecla de Auto Clicker. |
-| Debug | Muestra los clics por segundo de ambos botones y la resolución. |
+| Debug | Muestra los clics por segundo, resolución y estado de Visuals. El clic derecho permite ocultar el recuento de marcadores. |
 | Auto Clicker | Funciona al mantener el botón izquierdo o al alternar con la tecla asignada. Al perder el foco se cancela la entrada pendiente. |
 
 ## Combate y selección
@@ -37,7 +37,7 @@ Usa el perfil 1.8.9 estándar sin Forge. Pulsa el interruptor para activar una f
 | Teams | Aplica la comprobación de equipo a la selección de arma y de objetivo. La protección básica de equipo de Aim Assist sigue activa. |
 | Friends | Pulsa la tecla de recoger bloque sobre un jugador para añadirlo o quitarlo. Se excluye de Aim Assist y Auto Weapon mientras esté activo el filtro. La lista se borra al salir del mundo. |
 | Anti Bot | Excluye entradas sin identificador válido o con menos de 20 ticks. No identifica todos los bots. |
-| No Hit Delay | Elimina la pausa corta después de fallar al atacar. Respeta el bloqueo del menú. |
+| No Hit Delay | Limita la pausa después de fallar al atacar. El clic derecho ajusta el límite de 0 a 10 ticks. |
 
 ## Movimiento y bloques
 
@@ -50,9 +50,11 @@ Usa el perfil 1.8.9 estándar sin Forge. Pulsa el interruptor para activar una f
 | Inv Walk | Lee las teclas de dirección en el inventario de supervivencia. No se aplica al chat ni a otros contenedores. |
 | Null Move | Entre direcciones opuestas, prioriza la pulsación más reciente si se conoce el orden. |
 | Auto Tool | Selecciona una herramienta de la barra al minar y respeta los cambios de ranura manuales. |
-| Fast Mine | Acorta la pausa entre bloques. No modifica la dureza. |
-| Fast Place | Acorta la espera de uso al sostener un bloque. |
-| No Use Delay | Reduce la espera para repetir el uso de comida o bebida. Mantiene la duración de consumo del juego. |
+| Fast Mine | Limita la pausa entre bloques a 1–5 ticks. Mantiene la dureza original. |
+| Fast Place | Limita la espera al sostener bloques a 1–4 ticks. Ignora pilas vacías. |
+| No Use Delay | Limita la espera de repetición a 0–4 ticks para comida o bebida. Mantiene la duración de consumo. |
+
+Los cuatro límites se ajustan con clic derecho. Un valor alto conserva más de la espera normal. Ningún límite alarga una espera que ya sea menor. Auto Tool respeta la selección manual al cambiar de bloque. Safe Walk y Bridge Assist sueltan la tecla si se pierde el estado del jugador.
 
 ## Vista y HUD
 
@@ -60,13 +62,22 @@ Usa el perfil 1.8.9 estándar sin Forge. Pulsa el interruptor para activar una f
 
 Abre el menú con **Shift derecho** y haz **clic derecho sobre el nombre o el interruptor**. El interruptor activa el módulo y los ajustes se pueden editar aunque esté apagado. Los cambios se guardan al soltar el deslizador o al elegir una opción. La vista previa de las ventanas amplias usa datos de ejemplo. Cierra el menú para ver los marcadores reales en primera persona.
 
-Para comprobar el dibujo sin esperar a otro jugador, activa **Block ESP** y apunta a un bloque cercano. Si aparece `visuals · switch to first person`, cambia a primera persona. Si aparece `visuals · no frames from game`, el HUD lleva más de un segundo y medio sin recibir datos. Comprueba que abriste el EXE actualizado y que el perfil cargó el agente nuevo. El aviso de cámara, entidades o bloques identifica qué parte falló. Una escena vacía también envía una señal válida.
+Para comprobar el dibujo, activa **Block ESP** y **Others → Debug**. Cierra el menú, mantén Lunar en primer plano y apunta a un bloque cercano. Con un bloque visible bajo la mira, Debug debería indicar `blocks 1`. Si ves `camera`, cambia a primera persona. Las dos perspectivas de F5 requieren una muestra reciente de la cámara del juego.
+
+| Estado de Debug | Qué comprobar |
+| --- | --- |
+| `visuals off` | Activa un marcador y cierra el menú de MooClient. El HUD suspende la lectura al perder el foco. |
+| `no signal` | Todavía no se recibe una muestra reciente. Si persiste, comprueba el EXE y el perfil usado al iniciar Lunar. |
+| `ok · empty scene` | Llegan muestras, pero en ese momento el juego no ha comunicado objetivos visibles. |
+| `ok · players 1 · blocks 0 · other 0` | Llegó un jugador. El recuento es anterior a los filtros de distancia, selección y estilo del HUD. |
+
+Ping Fix muestra **ping —** cuando el HUD recibe datos pero falta la latencia. Un valor de 0 ms solo aparece cuando lo comunica el juego.
 
 La [guía de Visuals](VISUALS.md) detalla los 140 controles de 13 entradas, su relación con Vape V4.21 y las limitaciones de cada módulo. La opción **GUI · Keystrokes** abre el HUD con clic izquierdo y sus ajustes con clic derecho. **Ping Fix** sigue en **Others** con las posiciones izquierda, centro y derecha.
 
 En los ajustes de color, el primer círculo sigue el acento del HUD. Pulsa **#** para introducir un color RGB. Para los campos de lista separa las entradas con comas. Confirma con **Enter** o cancela con **Esc**.
 
-Los marcadores se calculan en primera persona con un límite de 48 registros por actualización. El balanceo, el efecto de daño y los shaders pueden desplazar la proyección. Las etiquetas se comparten en memoria local y se ocultan cuando el fotograma supera 300 ms.
+Los marcadores admiten hasta 48 registros por actualización. La selección reparte el espacio entre categorías y da prioridad a los objetos cercanos. El balanceo, el efecto de daño y los shaders pueden desplazar la proyección. Las etiquetas se comparten en memoria local y se ocultan cuando el fotograma supera 300 ms.
 
 ## Solo en partida individual privada
 
@@ -77,8 +88,9 @@ Los marcadores se calculan en primera persona con un límite de 48 registros por
 | Chest Stealer | Actívalo antes de abrir un cofre normal en supervivencia. Mira el cofre al abrirlo y suelta los controles. Transfiere pilas con la acción normal de Mayús y clic mientras haya espacio libre. |
 | Auto Soup | Intenta usar sopa de champiñones de la barra cuando el juego permite comer. |
 | Auto Pot | A media vida o menos intenta beber una poción de curación I o II de la barra. Excluye pociones arrojadizas o modificadas. |
+| Timer | Ajusta el reloj del cliente entre 25 y 200 %. El valor inicial de 100 % conserva la velocidad normal. El servidor integrado mantiene su ritmo. Se restaura el valor propio al pausar, salir o apagar el módulo. |
 
-Para consumir, mira al aire y deja libres los controles durante medio segundo. Se intenta una vez por episodio. La intervención manual tiene prioridad. Estas cinco opciones se desarman al dejar de estar disponibles.
+Para consumir, mira al aire y deja libres los controles durante medio segundo. Se intenta una vez por episodio. La intervención manual tiene prioridad. Estas seis opciones se desarman al dejar de estar disponibles.
 
 ## Entradas sin interruptor funcional
 
@@ -86,6 +98,6 @@ Para consumir, mira al aire y deja libres los controles durante medio segundo. S
 - **Vista** — Chams, Free Look y No Hurt Cam. Para el efecto visual de daño, usa el control Hurt Cam de Lunar.
 - **Movimiento** — Fast Accel, Instant Stop, Keep Sprint, No Slow y Strafe.
 - **Bloques** — Block In, Clutch y Ghost Hand.
-- **Jugador y utilidades** — Auto Rod, Blink, Fake Lag, Item Use Fix, No Item Release y Timer.
+- **Jugador y utilidades** — Auto Rod, Blink, Fake Lag, Item Use Fix y No Item Release.
 
 Las comprobaciones se realizaron con pruebas automatizadas, un juego simulado y los miembros del JAR vanilla 1.8.9. Falta confirmar esta versión en una partida real de Lunar.

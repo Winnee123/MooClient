@@ -341,7 +341,7 @@ fn player_esp_muestra_interruptor_y_se_activa_con_ambos_puentes() {
 fn permisos_de_extension_dependen_del_juego_y_la_pantalla() {
     let mut app = prueba("capabilities");
     let all = Some(bridge::Features {
-        modules: Some(i32::MAX as u32),
+        modules: Some(u32::MAX),
         hud: HudProtocol::Detailed,
         ..Default::default()
     });
@@ -349,7 +349,10 @@ fn permisos_de_extension_dependen_del_juego_y_la_pantalla() {
     for (i, &id) in modules::EXTENSIONES.iter().enumerate() {
         let index = indice_por_id(id).unwrap();
         assert!(app.st.config.alternar_modulo(index), "{id}");
-        assert_eq!(modules::activas(&app.st.config, false), (1 << (i + 1)) - 1);
+        assert_eq!(
+            modules::activas(&app.st.config, false),
+            ((1_u64 << (i + 1)) - 1) as u32
+        );
     }
     assert_eq!(modules::activas(&app.st.config, true), 0xf << 15);
     app.actualizar_partida(101, Some(bridge::Features::default()));
@@ -361,6 +364,7 @@ fn permisos_de_extension_dependen_del_juego_y_la_pantalla() {
         "auto_pot",
         "auto_soup",
         "chest_stealer",
+        "timer",
     ] {
         assert!(!app.st.config.activo(id));
     }
@@ -399,7 +403,7 @@ fn las_69_filas_respetan_las_capacidades_de_la_partida() {
         sprint: true,
         no_jump_delay: true,
         paused: false,
-        modules: Some((i32::MAX as u32) & !2),
+        modules: Some(u32::MAX & !2),
         hud: HudProtocol::Detailed,
     };
     let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
@@ -473,7 +477,7 @@ fn clic_derecho_visual_permite_cambiar_y_guardar_cada_control() {
     let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
     let mut imgui = ImguiRenderer::new().unwrap();
     modules::actualizar_puente(Some(bridge::Features {
-        modules: Some(i32::MAX as u32 & !2),
+        modules: Some(u32::MAX & !2),
         hud: HudProtocol::Detailed,
         silent: true,
         ..Default::default()

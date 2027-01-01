@@ -45,6 +45,8 @@ public final class GameBridge {
     private volatile long mappedAtNanos;
     private volatile boolean active = true;
     private volatile boolean tracking;
+    private volatile boolean rendering;
+    private long nextFrameMs;
     private long nextIdlePollMs, nextSettingsMs;
     private long nextWorldMs;
     private AgentSettings snapshot = AgentSettings.disabled();
@@ -102,7 +104,7 @@ public final class GameBridge {
         if (!active) return;
         long now = elapsedMs();
         if (!tracking && now < nextIdlePollMs) return;
-        nextIdlePollMs = now + 45;
+        nextIdlePollMs = now + (rendering ? 16 : 45);
         try {
             Bindings current = bindings;
             if (current == null) {
@@ -164,7 +166,7 @@ public final class GameBridge {
                 pauseDelayedTask(game, nowMs);
                 return;
             }
-            boolean worldStep = !tracking || nowMs >= nextWorldMs;
+            boolean worldStep = (!tracking && !rendering) || nowMs >= nextWorldMs;
             if (!config.sameAimConfiguration(configuredAim)) {
                 int[] aim = config.aim;
                 int result = MooNative.configure(context, config.aimMode, aim[0], aim[1],
@@ -177,7 +179,7 @@ public final class GameBridge {
             Object player = minecraft == null ? null : game.player.get(minecraft);
             Object world = minecraft == null ? null : game.world.get(minecraft);
             if (player == null || world == null) {
-                tracking = false;
+                tracking = rendering = false;
                 game.movement.release();
                 game.locals.release(context);
                 cancelPending(nowMs, 0, config.jumpDelayMs, config.jumpMaxWaitMs);
@@ -191,6 +193,15 @@ public final class GameBridge {
                     && !callBoolean(game.isSpectator, player);
             Object options = game.gameSettings.get(minecraft);
             boolean canMove = alive && focused && !menuOpen;
+            rendering = canMove && game.locals.hasScene(config.modules);
+            if (!worldStep && canMove) {
+                if (rendering && nowMs >= nextFrameMs) {
+                    game.locals.renderHud(context, nowMs, minecraft, world, player,
+                            config.modules, config.trajectoriesGhost);
+                    nextFrameMs = nowMs + 16;
+                }
+                if (!tracking) return;
+            }
             Object key = game.attackKey.get(options);
             boolean attacking = callBoolean(game.isKeyDown, key);
             boolean usingItem = callBoolean(game.isUsingItem, player);
@@ -199,6 +210,8 @@ public final class GameBridge {
             if (worldStep || !canMove) {
                 worldTicks++;
                 nextWorldMs = nowMs + 45;
+                nextFrameMs = nowMs + 16;
+                game.locals.configureTiming(config);
                 game.locals.tick(context, nowMs, minecraft, world, player, options, screen, pointed,
                         alive ? config.modules : 0, canMove, attacking, mining, usingItem,
                         config.fullbrightBrightness, config.antiDebuffReduction, config.fullbrightFadeMs,
@@ -286,7 +299,7 @@ public final class GameBridge {
 
     /** Delayed game-thread work may revoke controls and report state, never replay a command. */
     private void pauseDelayedTask(Bindings game, long nowMs) throws ReflectiveOperationException {
-        tracking = false;
+        tracking = rendering = false;
         game.movement.release();
         Object minecraft = game.singleton.invoke(null);
         Object player = minecraft == null ? null : game.player.get(minecraft);
@@ -363,7 +376,7 @@ public final class GameBridge {
             int movement = game == null ? 0 : bits(game.movement.supportsSprint(),
                     game.movement.supportsNoJumpDelay());
             Files.write(part, ("protocol=6\nstate=" + state + "\nmovement=" + movement
-                    + "\nmodules=" + modules
+                    + "\nmodules=" + Integer.toUnsignedString(modules)
                     + "\npid=" + processId + "\nupdated_ms=" + now
                     + "\nworld_ticks=" + worldTicks
                     + "\naim_applied=" + aimApplied

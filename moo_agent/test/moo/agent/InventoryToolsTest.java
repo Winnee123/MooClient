@@ -12,6 +12,7 @@ public final class InventoryToolsTest {
         refill();
         compact();
         guards();
+        manualInput();
         System.out.println("InventoryToolsTest passed");
     }
 
@@ -88,8 +89,57 @@ public final class InventoryToolsTest {
         blocked(g -> g.m = null);
         blocked(g -> g.m.h = new Container(g.h.bi));
         blocked(g -> g.slot(9).e = 10);
+        blocked(g -> g.slot(36).index = 7);
         blocked(g -> g.slot(10).d = new Inventory());
         blocked(g -> g.h.bj.c.remove(44));
+    }
+
+    private static void manualInput() {
+        Game g = new Game();
+        g.put(36, 2);
+        g.put(10, 30);
+        g.tick(REFILL, 0);
+        Input.focus = false;
+        g.tick(REFILL, 300);
+        Input.focus = true;
+        g.tick(REFILL, 400);
+        g.tick(REFILL, 599);
+        check(g.clicks == 0, "immediate swap after focus loss");
+        Input.button = 0;
+        g.tick(REFILL, 600);
+        Input.button = -1;
+        Input.key = 42;
+        g.tick(REFILL, 800);
+        check(g.clicks == 0, "manual inventory input ignored");
+        Input.key = -1;
+        g.tick(REFILL, 1000);
+        check(g.clicks == 1, "did not resume after user interaction");
+
+        Game selecting = new Game();
+        selecting.put(12, 7);
+        selecting.afterClick = () -> selecting.h.bi.c = 1;
+        selecting.run(MANAGER);
+        check(selecting.clicks == 1 && selecting.size(37) == 7, "swap after manual hotbar selection");
+        Game dragging = new Game();
+        dragging.put(12, 7);
+        dragging.afterClick = () -> Input.button = 1;
+        dragging.run(MANAGER);
+        check(dragging.clicks == 1 && dragging.size(37) == 7, "swap after manual mouse input");
+        Input.button = -1;
+
+        Game interrupted = new Game();
+        interrupted.put(12, 10);
+        interrupted.afterClick = () -> { throw new IllegalStateException("interrupted swap"); };
+        interrupted.run(MANAGER);
+        interrupted.put(14, 17);
+        interrupted.afterClick = null;
+        interrupted.tick(MANAGER, 700);
+        interrupted.tick(MANAGER, 1000);
+        check(interrupted.clicks == 1 && interrupted.tools.privateWorld(interrupted),
+                "interrupted swap retried or disabled other private modules");
+        interrupted.m = new Screen(interrupted);
+        interrupted.run(MANAGER);
+        check(interrupted.clicks == 3, "new inventory could not recover");
     }
 
     private static void blocked(java.util.function.Consumer<Game> change) {
@@ -107,11 +157,12 @@ public final class InventoryToolsTest {
 
     static final class Game {
         final InventoryTools tools = new InventoryTools(Game.class, Player.class, Screen.class,
-                Container.class, Slot.class);
+                Container.class, Slot.class, Input.class);
         public Player h = new Player();
         public Screen m = new Screen(this);
         Server server = new Server();
         boolean privateGame = true, closeAfterClick;
+        Runnable afterClick;
         int clicks;
         public boolean F() { return privateGame; }
         public Server G() { return server; }
@@ -120,6 +171,15 @@ public final class InventoryToolsTest {
         int size(int index) { Stack value = slot(index).value; return value == null ? 0 : value.b; }
         void tick(int enabled, long now) { tools.tick(this, h, m, enabled, now); }
         void run(int enabled) { tick(enabled, 0); tick(enabled, 250); }
+    }
+
+    static final class Input {
+        static boolean focus = true;
+        static int key = -1, button = -1;
+        public static boolean isActive() { return focus; }
+        public static boolean isKeyDown(int i) { return key == i; }
+        public static boolean isButtonDown(int i) { return button == i; }
+        public static int getButtonCount() { return 5; }
     }
 
     static final class Server {
@@ -147,9 +207,11 @@ public final class InventoryToolsTest {
     static final class Slot {
         public Inventory d;
         public int e;
+        int index;
         Stack value;
-        Slot(Inventory inventory, int index) { d = inventory; e = index; }
+        Slot(Inventory inventory, int index) { d = inventory; e = index; this.index = index % 36; }
         public Stack d() { return value; }
+        public boolean a(Inventory owner, int slot) { return d == owner && index == slot; }
     }
 
     static final class Stack {
@@ -174,6 +236,7 @@ public final class InventoryToolsTest {
             source.value = temp;
             game.clicks++;
             if (game.closeAfterClick) game.m = null;
+            if (game.afterClick != null) game.afterClick.run();
         }
     }
 }

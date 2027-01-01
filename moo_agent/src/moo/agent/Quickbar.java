@@ -1,6 +1,7 @@
 package moo.agent;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 /** Changes only the selected hotbar index on the game thread. Never moves items. */
@@ -76,7 +77,14 @@ final class Quickbar {
                 release();
                 return;
             }
-            int slot = mode == AUTO_TOOL ? toolSlot(minecraft, stacks) : swordSlot(stacks);
+            int slot;
+            try {
+                slot = mode == AUTO_TOOL ? toolSlot(minecraft, stacks) : swordSlot(stacks);
+            } catch (InvocationTargetException transientTarget) {
+                // The block can disappear while resolving it. Keep watching
+                // for a manual change until the player releases attack.
+                slot = original;
+            }
             select(slot, mode);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             release();
@@ -88,6 +96,10 @@ final class Quickbar {
 
     private void select(int slot, int mode) throws IllegalAccessException {
         if (slot != expected) {
+            if (bar.selected.getInt(owner) != expected) {
+                manual = true;
+                return;
+            }
             bar.selected.setInt(owner, slot);
             expected = slot;
         }
@@ -112,20 +124,28 @@ final class Quickbar {
     private int toolSlot(Object minecraft, Object[] stacks) throws ReflectiveOperationException {
         Object block = tools.block(minecraft);
         if (block == null) return original;
-        boolean requiresTool = !(Boolean) tools.bareHands.invoke(tools.material.invoke(block));
-        float best = 1.0f;
+        Object material = tools.material.invoke(block);
+        if (material == null) return original;
+        boolean requiresTool = !(Boolean) tools.bareHands.invoke(material);
+        // A harvestable block needs a valid tool even at bare-hand speed.
+        float best = requiresTool ? 0.0f : 1.0f;
         int result = original;
         for (int i = 0; i < SLOTS; i++) {
             // Visit the player's own selection first, so ties never force a switch.
             int slot = (original + i) % SLOTS;
             Object stack = stacks[slot];
-            Object item = bar.usableItem(stack);
-            if (item == null || (swords != null && swords.type.isInstance(item))) continue;
-            if (requiresTool && !(Boolean) tools.harvest.invoke(stack, block)) continue;
-            float speed = (Float) tools.strength.invoke(stack, block);
-            if (Float.isFinite(speed) && speed > best) {
-                best = speed;
-                result = slot;
+            try {
+                Object item = bar.usableItem(stack);
+                if (item == null || (swords != null && swords.type.isInstance(item))) continue;
+                if (requiresTool && !(Boolean) tools.harvest.invoke(stack, block)) continue;
+                float speed = (Float) tools.strength.invoke(stack, block);
+                if (Float.isFinite(speed) && speed > best) {
+                    best = speed;
+                    result = slot;
+                }
+            } catch (InvocationTargetException transientStack) {
+                // A single unreadable stack should not invalidate the hotbar.
+                continue;
             }
         }
         return result;
@@ -136,13 +156,17 @@ final class Quickbar {
         int result = original;
         for (int i = 0; i < SLOTS; i++) {
             int slot = (original + i) % SLOTS;
-            Object item = bar.usableItem(stacks[slot]);
-            if (!swords.type.isInstance(item)) continue;
-            if (slot == original) return original;
-            float damage = (Float) swords.damage.invoke(item);
-            if (Float.isFinite(damage) && damage > best) {
-                best = damage;
-                result = slot;
+            try {
+                Object item = bar.usableItem(stacks[slot]);
+                if (!swords.type.isInstance(item)) continue;
+                if (slot == original) return original;
+                float damage = (Float) swords.damage.invoke(item);
+                if (Float.isFinite(damage) && damage > best) {
+                    best = damage;
+                    result = slot;
+                }
+            } catch (InvocationTargetException transientStack) {
+                continue;
             }
         }
         return result;

@@ -87,6 +87,13 @@ comprobar la clase de pantalla. El agente publica los marcadores por JNI
 en un búfer de Windows asociado al PID, sin escribir listas de entidades en
 el disco. La [guía de módulos](../MODULES.md) recoge los límites por función.
 
+La máscara del protocolo 6 se intercambia como entero decimal de 32 bits
+sin signo. El bit 31 de Timer solo se anuncia en una partida privada sin
+LAN y el adaptador vuelve a comprobar el mundo antes de modificar el reloj.
+La lectura adicional de cámara entre ciclos de juego solo actualiza el
+HUD. Las perspectivas F5 requieren matrices recientes del mundo actual
+y visibilidad desde los ojos del jugador y desde la cámara.
+
 Durante el dibujo, la primera fila `status` informa de la cámara y del
 estado de la lectura incluso sin objetivos. La proyección de entidades
 incluye la distancia en décimas de bloque. Un error de publicación temporal
