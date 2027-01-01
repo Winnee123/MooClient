@@ -47,6 +47,10 @@ public final class GameBridgeBindingsTest {
             Field hitType = member(bindingsType, bindings, "hitType");
             Field world = member(bindingsType, bindings, "world");
             Field player = member(bindingsType, bindings, "player");
+            Movement movement = new Movement(player.getType(), member(bindingsType, bindings, "gameSettings").getType());
+            if (!movement.supportsSprint() || !movement.supportsNoJumpDelay()) {
+                throw new AssertionError("Vanilla movement layout changed");
+            }
             Method turn = methodMember(bindingsType, bindings, "turn");
             if (!"K".equals(height.getName()) || height.getType() != float.class
                     || !"a".equals(hitType.getName()) || !hitType.getType().isEnum()

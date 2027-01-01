@@ -3,19 +3,24 @@
 //! Los nombres, descripciones y categorías se extrajeron de `libslinky.dll`
 //! y se mantienen los identificadores de las configuraciones anteriores.
 
+use crate::bridge::Features;
 use std::cell::Cell;
 
 thread_local! {
-    static PUENTE_LISTO: Cell<bool> = const { Cell::new(false) };
+    static PUENTE_LISTO: Cell<Option<Features>> = const { Cell::new(None) };
 }
 
 /// Sólo el hilo del HUD conoce el PID de la ventana que está mostrando.
-pub(crate) fn actualizar_puente(listo: bool) -> bool {
+pub(crate) fn actualizar_puente(listo: Option<Features>) -> bool {
     PUENTE_LISTO.with(|estado| {
         let cambio = estado.get() != listo;
         estado.set(listo);
         cambio
     })
+}
+
+pub(crate) fn silent_disponible() -> bool {
+    PUENTE_LISTO.with(|estado| estado.get().is_some_and(|f| f.silent))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +97,7 @@ impl Modulo {
             }
             // Move — implementado en Slinky (Movement.java / Combat.java).
             "fast_accel" | "instant_stop" | "inv_walk" | "keep_sprint" | "no_slow"
-            | "null_move" | "safe_walk" | "sprint" | "strafe" => Motor::Local,
+            | "null_move" | "safe_walk" | "strafe" => Motor::Local,
             // Block — implementado en Slinky (Building.java / UseItems.java).
             "auto_tool" | "block_in" | "bridge_assist" | "clutch" | "fast_place" | "fast_mine" => {
                 Motor::Local
@@ -107,17 +112,37 @@ impl Modulo {
                 Motor::Local
             }
             // Estos módulos requieren datos y cambios en el ciclo de Minecraft.
-            "aim_assist" | "jump_reset" | "no_hit_delay" | "no_jump_delay" => Motor::Pendiente,
+            "aim_assist" | "jump_reset" | "no_hit_delay" | "sprint" | "no_jump_delay" => {
+                Motor::Pendiente
+            }
             // Pendiente: no hay implementación conectada al juego.
             _ => Motor::Pendiente,
         }
     }
 
+    pub fn requiere_puente(&self) -> bool {
+        matches!(
+            self.id,
+            "aim_assist" | "jump_reset" | "sprint" | "no_jump_delay"
+        )
+    }
+
     pub fn disponible(&self) -> bool {
-        if matches!(self.id, "aim_assist" | "jump_reset") {
-            PUENTE_LISTO.with(Cell::get)
-        } else {
-            self.motor() == Motor::Local
+        match self.id {
+            "sprint" => PUENTE_LISTO.with(|estado| estado.get().is_some_and(|f| f.sprint)),
+            "no_jump_delay" => {
+                PUENTE_LISTO.with(|estado| estado.get().is_some_and(|f| f.no_jump_delay))
+            }
+            "aim_assist" | "jump_reset" => PUENTE_LISTO.with(|estado| estado.get().is_some()),
+            _ => self.motor() == Motor::Local,
+        }
+    }
+
+    pub fn estado_puente(&self) -> &'static str {
+        match PUENTE_LISTO.with(Cell::get) {
+            None => "bridge off",
+            Some(f) if !f.silent => "update",
+            Some(_) => "unavailable",
         }
     }
 }

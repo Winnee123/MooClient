@@ -148,6 +148,7 @@ public final class GameBridge {
             Object player = minecraft == null ? null : game.player.get(minecraft);
             Object world = minecraft == null ? null : game.world.get(minecraft);
             if (player == null || world == null) {
+                game.movement.release();
                 resetWithoutWorld(nowMs, config);
                 publish("waiting_world");
                 return;
@@ -158,7 +159,11 @@ public final class GameBridge {
             boolean menuOpen = game.currentScreen.get(minecraft) != null;
             boolean alive = callBoolean(game.isAlive, player)
                     && !callBoolean(game.isSpectator, player);
-            Object key = game.attackKey.get(game.gameSettings.get(minecraft));
+            Object options = game.gameSettings.get(minecraft);
+            boolean canMove = alive && focused && !menuOpen;
+            game.movement.tick(player, options, canMove && config.sprintEnabled,
+                    canMove && config.noJumpDelayEnabled);
+            Object key = game.attackKey.get(options);
             boolean attacking = callBoolean(game.isKeyDown, key);
             boolean usingItem = callBoolean(game.isUsingItem, player);
             boolean mining = attacking && game.isMiningBlock(minecraft);
@@ -174,26 +179,34 @@ public final class GameBridge {
             int aimResult = MooNative.aimTick(context, nowMs, aimFlags, playerValues,
                     targets.ids, targets.positions, targets.flags, output);
             if (aimResult < 0) throw new IllegalStateException("Native Aim Assist tick failed");
-            if (aimResult == 1) {
-                if (!Double.isFinite(output[0]) || !Double.isFinite(output[1])
-                        || Math.abs(output[0]) > 45 || Math.abs(output[1]) > 45) {
-                    throw new IllegalStateException("Native Aim Assist output out of range");
-                }
+            if (aimResult == 1 || aimResult == 2) {
                 float beforeYaw = game.yaw.getFloat(player);
                 float beforePitch = game.pitch.getFloat(player);
+                double deltaYaw = output[0], deltaPitch = output[1];
+                if (aimResult == 2) {
+                    // The HUD retains the name Silent. The requested turn is visible
+                    // and reaches the absolute target in one ordinary camera update.
+                    deltaYaw = shortestTurn(output[0] - beforeYaw);
+                    deltaPitch = output[1] - beforePitch;
+                }
+                double limit = aimResult == 2 ? config.aim[0] + 0.001 : 45.0;
+                if (!Double.isFinite(deltaYaw) || !Double.isFinite(deltaPitch)
+                        || Math.abs(deltaYaw) > limit || Math.abs(deltaPitch) > limit
+                        || (aimResult == 2 && config.aimMode != 1)) {
+                    throw new IllegalStateException("Native Aim Assist output out of range");
+                }
                 // Vanilla's mouse path updates current and previous rotations
                 // together. Writing only rotationYaw/Pitch makes the renderer
                 // interpolate between inconsistent values until the next tick.
-                if (Math.abs(output[0]) > 0.0001 || Math.abs(output[1]) > 0.0001) {
-                    game.turn.invoke(player, (float) (output[0] / 0.15),
-                            (float) (-output[1] / 0.15));
+                if (Math.abs(deltaYaw) > 0.0001 || Math.abs(deltaPitch) > 0.0001) {
+                    game.turn.invoke(player, (float) (deltaYaw / 0.15),
+                            (float) (-deltaPitch / 0.15));
                 }
                 if (Math.abs(game.yaw.getFloat(player) - beforeYaw) > 0.0001
                         || Math.abs(game.pitch.getFloat(player) - beforePitch) > 0.0001) {
                     aimApplied++;
                 }
             }
-            // Server-only rotations require a separate packet adapter.
 
             Object capabilities = game.capabilities.get(player);
             boolean flying = capabilities != null && game.isFlying.getBoolean(capabilities);
@@ -208,10 +221,20 @@ public final class GameBridge {
                 game.jump.invoke(player);
                 jumpApplied++;
             }
-            publish("ready");
+            // Publish immediately on screen/focus transitions so the local HUD
+            // can suspend mouse input while a chat, container or menu is open.
+            publish(canMove ? "ready" : "paused");
         } catch (Throwable failure) {
+            game.movement.release();
             fail("tick", failure);
         }
+    }
+
+    static double shortestTurn(double degrees) {
+        double wrapped = degrees % 360.0;
+        if (wrapped >= 180.0) return wrapped - 360.0;
+        if (wrapped < -180.0) return wrapped + 360.0;
+        return wrapped;
     }
 
     private void resetWithoutWorld(long nowMs, AgentSettings config) {
@@ -271,7 +294,11 @@ public final class GameBridge {
         try {
             Files.createDirectories(statusPath.getParent());
             Path part = statusPath.resolveSibling("bridge.status.tmp");
-            Files.write(part, ("protocol=2\nstate=" + state + "\npid=" + processId + "\nupdated_ms=" + now
+            Bindings game = bindings;
+            int movement = game == null ? 0 : bits(game.movement.supportsSprint(),
+                    game.movement.supportsNoJumpDelay());
+            Files.write(part, ("protocol=3\nstate=" + state + "\nmovement=" + movement
+                    + "\npid=" + processId + "\nupdated_ms=" + now
                     + "\nworld_ticks=" + worldTicks
                     + "\naim_applied=" + aimApplied
                     + "\njump_applied=" + jumpApplied + "\n")
@@ -296,6 +323,7 @@ public final class GameBridge {
         final Field hitType, attackKey, players, x, y, z, yaw, pitch, height;
         final Field onGround, hurtTime, capabilities, isFlying, riding;
         final Class<?> entityClass, playerClass;
+        final Movement movement;
 
         private Bindings(Class<?> minecraft) throws ReflectiveOperationException {
             singleton = method(minecraft, new Class<?>[0], "A", "getMinecraft");
@@ -311,6 +339,7 @@ public final class GameBridge {
             isKeyDown = method(attackKey.getType(), new Class<?>[0], "d", "isKeyDown");
             players = field(world.getType(), "j", "playerEntities");
             playerClass = player.getType();
+            movement = new Movement(playerClass, gameSettings.getType());
             x = field(playerClass, "s", "posX");
             y = field(playerClass, "t", "posY");
             z = field(playerClass, "u", "posZ");

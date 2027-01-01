@@ -32,16 +32,36 @@ cerrar el juego y el launcher, volver a seleccionar MooClient y arrancar el
 juego de nuevo. Un fallo al preparar el perfil se muestra como aviso y no
 cierra el HUD.
 
-Aim Assist y Jump Reset empiezan apagados cada vez que abres MooClient o
-reinicias el juego. El HUD guarda los ajustes y mantiene los interruptores
+Aim Assist, Jump Reset, Sprint, No Jump Delay y Auto Clicker empiezan apagados
+cada vez que abres MooClient o reinicias el juego. El HUD guarda los ajustes y mantiene los interruptores
 en memoria. Si el puente es antiguo, aparece el aviso **Reinicia Lunar**.
-Cierra el juego y el launcher de Lunar, abre el EXE actualizado y selecciona
+Cierra el juego y sal de Lunar desde la bandeja de Windows. Abre el EXE actualizado y selecciona
 MooClient antes de iniciar el perfil 1.8.9.
 
 Con el juego en primer plano y el menú cerrado, el HUD renueva cada 250 ms
 `session.status` con el PID del juego y los módulos habilitados. Cerrar o
 deseleccionar MooClient revoca los permisos. Si el proceso deja de responder,
 la señal caduca a los 750 ms de la última renovación.
+
+### Controles de combate y movimiento
+
+- En **Combat → Aim Assist**, el modo **Silent** gira la cámara de forma
+  visible hasta el objetivo en una sola actualización. Usa el camino angular
+  corto y respeta sus propios límites de campo de visión y alcance. Se activa
+  al atacar y se suspende al minar, usar un objeto o abrir una pantalla.
+  Normal y Human conservan sus velocidades y ajustes.
+- En **Move → Sprint**, avanza para correr. Agacharse, una colisión frontal,
+  usar un objeto o tener hambre insuficiente impiden iniciar la carrera
+  automática. Al tomar el control con tu tecla de sprint, la decisión queda
+  en manos del juego.
+- En **Move → No Jump Delay**, mantén pulsada tu tecla de salto. La opción
+  quita la espera al estar de pie en el suelo. El juego sigue controlando el
+  salto, sin generar pulsaciones adicionales.
+- En **Combat → Auto Clicker**, el siguiente intervalo empieza cuando Windows
+  termina de procesar el envío. Se cancelan los clics pendientes al perder
+  el foco, desactivar el módulo o abrir el menú. En Hold, suelta el botón
+  que usaste en otra ventana antes de reanudar. Solo puede haber un HUD
+  de esta versión abierto a la vez.
 
 ### Ajustes de Jump Reset
 
@@ -60,8 +80,11 @@ de 0 a 100 y empiezan al 100 % para conservar el comportamiento anterior.
 El launcher solo indica que MooClient está activo después de recibir un
 `bridge.status` reciente con el PID del juego y ticks de mundo. Los contadores `aim_applied` y
 `jump_applied` permiten comprobar acciones reales sin guardar datos de
-jugadores. El modo Silent permanece deshabilitado porque necesita un adaptador
-de paquetes; Normal y Human aplican deltas de cámara.
+jugadores. Con el protocolo 2 siguen disponibles Normal, Human y Jump Reset.
+El protocolo 3 incorpora el giro inmediato y comprueba por separado Sprint y
+No Jump Delay. Si ves **update**, cierra también el launcher antes de volver
+a seleccionar MooClient. **Bridge off** indica que el HUD no ha recibido un
+estado compatible y reciente para la partida en primer plano.
 
 ## Estado de validación
 
@@ -78,8 +101,9 @@ simulado; el usuario confirmó una mejora visual. Jump Reset saltó en Lunar,
 pero llegaba tarde. Ahora solo responde al daño detectado mientras el jugador
 está en el suelo; también reconoce otro golpe que renueva `hurtTime` antes de
 llegar a cero. Las pruebas sintéticas cubren el arranque con ajustes antiguos,
-el cierre normal y el forzado. Los controles y el apagado de sesión aún
-requieren una comprobación visual en Lunar. El salto no modifica el
+el cierre normal y el forzado. La simulación también verifica el giro
+inmediato, la carrera, la espera de salto y la pausa con un menú abierto.
+Falta comprobar la versión nueva en una partida real de Lunar. El salto no modifica el
 retroceso horizontal ya aplicado.
 
 ## Compilación

@@ -18,17 +18,20 @@ final class AgentSettings {
 
     final boolean aimEnabled;
     final boolean jumpEnabled;
+    final boolean sprintEnabled, noJumpDelayEnabled;
     final int aimMode;
     final int[] aim; // fov, range in tenths, yaw, pitch, reaction, variation
     final int jumpDelayMs;
     final int jumpMaxWaitMs;
     final int jumpChance, jumpAccuracyMin, jumpAccuracyMax;
 
-    private AgentSettings(boolean aimEnabled, boolean jumpEnabled, int aimMode,
+    private AgentSettings(int permissions, int aimMode,
                           int[] aim, int jumpDelayMs, int jumpMaxWaitMs,
                           int jumpChance, int jumpAccuracyMin, int jumpAccuracyMax) {
-        this.aimEnabled = aimEnabled;
-        this.jumpEnabled = jumpEnabled;
+        this.aimEnabled = (permissions & 1) != 0;
+        this.jumpEnabled = (permissions & 2) != 0;
+        this.sprintEnabled = (permissions & 4) != 0;
+        this.noJumpDelayEnabled = (permissions & 8) != 0;
         this.aimMode = aimMode;
         this.aim = aim;
         this.jumpDelayMs = jumpDelayMs;
@@ -39,7 +42,7 @@ final class AgentSettings {
     }
 
     static AgentSettings disabled() {
-        return new AgentSettings(false, false, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180, 100, 100, 100);
+        return new AgentSettings(0, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180, 100, 100, 100);
     }
 
     static AgentSettings parse(String text, int permissions) {
@@ -53,11 +56,11 @@ final class AgentSettings {
 
         boolean human = "\"human\"".equals(values.get("aim_modo"));
         boolean silent = "\"silent\"".equals(values.get("aim_modo"));
-        // Silent needs a separate packet adapter. Do not silently move the camera.
-        int mode = human ? 2 : 0;
-        String prefix = human ? "aim_human_" : "aim_normal_";
+        int mode = human ? 2 : silent ? 1 : 0;
+        String prefix = human ? "aim_human_" : silent ? "aim_silent_" : "aim_normal_";
         int[] defaults = human
                 ? new int[]{24, 40, 25, 18, 110, 18}
+                : silent ? new int[]{25, 40, 100, 100, 0, 0}
                 : new int[]{35, 45, 30, 20, 0, 0};
         int[] settings = new int[]{
                 number(values, prefix + "fov", defaults[0], 5, 90),
@@ -73,8 +76,8 @@ final class AgentSettings {
         int max = number(values, "jump_reset_accuracy_max_pct", 100, 0, 100);
         int min = number(values, "jump_reset_accuracy_min_pct", 100, 0, max);
         // Saved mod_* flags from old launchers must never arm the bridge.
-        return new AgentSettings((permissions & 1) != 0 && !silent, (permissions & 2) != 0,
-                mode, settings, delay, maxWait, chance, Math.min(min, max), max);
+        return new AgentSettings(permissions, mode, settings, delay, maxWait,
+                chance, Math.min(min, max), max);
     }
 
     boolean sameAimConfiguration(AgentSettings other) {
@@ -98,7 +101,9 @@ final class AgentSettings {
         private static final long MAX_LEASE_AGE_MS = 750;
         private static final Pattern SESSION = Pattern.compile(
                 "active=1\\r?\\npid=([0-9]+)\\r?\\ngame_pid=([0-9]+)\\r?\\n"
-                + "aim=([01])\\r?\\njump=([01])\\r?\\nupdated_ms=([0-9]+)\\r?\\n?");
+                + "aim=([01])\\r?\\njump=([01])\\r?\\n"
+                + "(?:sprint=([01])\\r?\\nno_jump_delay=([01])\\r?\\n)?"
+                + "updated_ms=([0-9]+)\\r?\\n?");
         private final Path path;
         private final Path sessionPath;
         private long nextReadMs;
@@ -168,10 +173,13 @@ final class AgentSettings {
             try {
                 long owner = Long.parseLong(fields.group(1));
                 long game = Long.parseLong(fields.group(2));
-                long updated = Long.parseLong(fields.group(5));
+                long updated = Long.parseLong(fields.group(7));
                 if (owner <= 0 || owner > 0xffff_ffffL || game != gamePid
                         || updated > nowMs || nowMs - updated > MAX_LEASE_AGE_MS) return 0;
-                return Integer.parseInt(fields.group(3)) | (Integer.parseInt(fields.group(4)) << 1);
+                return ("1".equals(fields.group(3)) ? 1 : 0)
+                        | ("1".equals(fields.group(4)) ? 2 : 0)
+                        | ("1".equals(fields.group(5)) ? 4 : 0)
+                        | ("1".equals(fields.group(6)) ? 8 : 0);
             } catch (NumberFormatException invalid) {
                 return 0;
             }

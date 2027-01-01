@@ -20,6 +20,7 @@ fn prueba(nombre: &str) -> App {
         st,
         session: bridge::HudSession::default(),
         game_pid: None,
+        conoce_estado_juego: false,
         dir,
         perfiles: Vec::new(),
         perfil: 0,
@@ -33,44 +34,88 @@ fn prueba(nombre: &str) -> App {
 #[test]
 fn reiniciar_lunar_con_el_hud_abierto_desactiva_ambos_modulos() {
     let mut app = prueba("restart");
-    app.actualizar_partida(123, true);
+    let features = Some(bridge::Features {
+        silent: true,
+        sprint: true,
+        no_jump_delay: true,
+        paused: false,
+    });
+    app.actualizar_partida(123, features);
     let aim = indice_por_id("aim_assist").unwrap();
     let jump = indice_por_id("jump_reset").unwrap();
     assert!(app.st.config.alternar_modulo(aim));
     assert!(app.st.config.alternar_modulo(jump));
     app.st.config.jump_reset_chance_pct = 37;
-    app.actualizar_partida(123, false);
+    for id in ["sprint", "no_jump_delay", "auto_clicker"] {
+        assert!(app.st.config.alternar_modulo(indice_por_id(id).unwrap()));
+    }
+    app.actualizar_partida(123, None);
     assert!(!app.st.config.activo("aim_assist"));
-    app.actualizar_partida(123, true);
+    app.actualizar_partida(123, features);
     assert!(app.st.config.activo("aim_assist"));
     assert!(app.st.config.activo("jump_reset"));
-    assert!(app.actualizar_partida(456, true));
+    assert!(app.actualizar_partida(456, features));
+    for id in MODULOS_DE_SESION {
+        assert!(!app.st.config.activo(id));
+    }
     assert!(!app.st.config.activo("aim_assist"));
     assert!(!app.st.config.activo("jump_reset"));
     assert_eq!(app.st.config.jump_reset_chance_pct, 37);
-    modules::actualizar_puente(false);
+    modules::actualizar_puente(None);
+}
+
+#[test]
+fn los_menus_y_la_salida_del_mundo_suspenden_los_clics() {
+    let mut app = prueba("sin-entrada");
+    let mut estado = bridge::Features::default();
+    app.actualizar_partida(123, Some(estado));
+    assert!(!app.entrada_suspendida(Some(estado)));
+    estado.paused = true;
+    app.actualizar_partida(123, Some(estado));
+    assert!(app.entrada_suspendida(Some(estado)));
+    app.actualizar_partida(123, None);
+    assert!(app.entrada_suspendida(None));
+    app.actualizar_partida(456, None);
+    assert!(!app.entrada_suspendida(None));
+}
+
+#[test]
+fn no_abre_dos_ventanas_que_puedan_enviar_clics() {
+    let dir = prueba("lock").dir;
+    let primero = reservar_hud(&dir).unwrap();
+    assert_eq!(
+        reservar_hud(&dir).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    drop(primero);
+    drop(reservar_hud(&dir).unwrap());
+    fs::remove_file(dir.join("hud.lock")).unwrap();
+    fs::remove_dir(dir).unwrap();
 }
 
 #[test]
 fn guardar_hud_no_deja_ordenes_activas_para_el_agente_anterior() {
     let mut app = prueba("session-settings");
     let ruta = app.dir.join("config.json");
-    escribir_archivo(&ruta, r#"{"mod_aim_assist":true,"mod_jump_reset":true,"other":42}"#).unwrap();
+    escribir_archivo(&ruta, r#"{"mod_aim_assist":true,"mod_jump_reset":true,"mod_auto_clicker":true,"mod_sprint":true,"mod_no_jump_delay":true,"other":42}"#).unwrap();
     desarmar_config_anterior(&ruta).unwrap();
-    let migrated: serde_json::Value = serde_json::from_str(&fs::read_to_string(&ruta).unwrap()).unwrap();
+    let migrated: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&ruta).unwrap()).unwrap();
     assert_eq!(migrated["other"], 42);
     assert_eq!(migrated["mod_aim_assist"], false);
     assert_eq!(migrated["mod_jump_reset"], false);
-    let aim = indice_por_id("aim_assist").unwrap();
-    let jump = indice_por_id("jump_reset").unwrap();
-    app.st.config.modulos[aim] = true;
-    app.st.config.modulos[jump] = true;
+    for id in MODULOS_DE_SESION {
+        assert_eq!(migrated[format!("mod_{id}")], false);
+        app.st.config.modulos[indice_por_id(id).unwrap()] = true;
+    }
     app.st.config.aim_human.fov_grados = 31;
     app.guardar();
     let saved = Config::parsear(&fs::read_to_string(&ruta).unwrap());
-    assert!(!saved.modulos[aim] && !saved.modulos[jump]);
+    for id in MODULOS_DE_SESION {
+        assert!(!saved.modulos[indice_por_id(id).unwrap()]);
+        assert!(app.st.config.modulos[indice_por_id(id).unwrap()]);
+    }
     assert_eq!(saved.aim_human.fov_grados, 31);
-    assert!(app.st.config.modulos[aim] && app.st.config.modulos[jump]);
     fs::remove_file(ruta).unwrap();
     fs::remove_dir(app.dir).unwrap();
 }
@@ -187,8 +232,8 @@ fn boton_importar_usa_el_perfil_elegido_y_el_overlay_es_arraylist() {
     app.clic(mp.importar.l + 4, mp.importar.t + 4);
     assert_eq!(app.st.config.auto_clicker_cps, 16);
     assert!(!app.st.config.arraylist);
-    assert!(app.st.config.activo("sprint"));
-    assert!(app.st.config.modulos[indice_por_id("sprint").unwrap()]);
+    assert!(!app.st.config.activo("sprint"));
+    assert!(!app.st.config.modulos[indice_por_id("sprint").unwrap()]);
     app.st
         .config
         .alternar_modulo(indice_por_id("mod_overlay").unwrap());
@@ -212,7 +257,7 @@ fn compatibilidad_del_catalogo_y_controles() {
             );
         }
     }
-    assert_eq!(totales, [46, 22]);
+    assert_eq!(totales, [45, 23]);
     for (w, h) in [(320, 320), (410, 390), (640, 430), (854, 480), (1280, 720)] {
         let lp = layout_panel(w, h);
         let mp = layout_modulos_pagina(
@@ -394,9 +439,25 @@ fn exportar_gui_completa() {
             0,
             false,
         ),
-        ("jump-1280", 1280, 720, Categoria::Move, Some(jump), 0, false),
+        (
+            "jump-1280",
+            1280,
+            720,
+            Categoria::Move,
+            Some(jump),
+            0,
+            false,
+        ),
         ("jump-854", 854, 480, Categoria::Move, Some(jump), 0, false),
-        ("jump-320", 320, 320, Categoria::Move, Some(jump), usize::MAX, false),
+        (
+            "jump-320",
+            320,
+            320,
+            Categoria::Move,
+            Some(jump),
+            usize::MAX,
+            false,
+        ),
         ("visuals-1280", 1280, 720, Categoria::Visual, None, 0, false),
         (
             "rhythm-1280",

@@ -32,7 +32,7 @@ public final class MooNative {
      * player = [x, y, z, eyeHeight, yaw, pitch]. Each target has four doubles
      * [x, y, z, height]. targetFlags uses eligible=1, visible=2. On return,
      * output[0..1] holds yaw and pitch. Return 1 means camera deltas; 2 means
-     * server-only absolute rotation and is never applied by this adapter.
+     * absolute angles for an immediate, visible camera turn.
      */
     public static native int aimTick(long context, long nowMs, int flags,
                                      double[] player, long[] ids, double[] targets,

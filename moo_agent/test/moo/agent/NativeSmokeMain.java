@@ -8,6 +8,10 @@ public final class NativeSmokeMain {
     }
 
     public static void main(String[] args) {
+        if (GameBridge.shortestTurn(-358.0) != 2.0 || GameBridge.shortestTurn(358.0) != -2.0
+                || GameBridge.shortestTurn(719.0) != -1.0 || GameBridge.shortestTurn(-1081.0) != -1.0) {
+            throw new AssertionError("Visible turn took the long way around");
+        }
         long context = MooNative.create();
         if (context <= 0) {
             throw new AssertionError("Native context creation failed");

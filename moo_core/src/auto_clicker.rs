@@ -19,10 +19,19 @@ pub enum TipoClic {
     Pulso,
 }
 
+/// El reloj espera a que el HUD confirme el envío antes de programar otro.
+#[derive(Clone, Copy)]
+enum Reloj {
+    Parado,
+    Esperando { tipo: TipoClic, proximo: Instant },
+    Enviando { tipo: TipoClic, intervalo: Duration },
+}
+
 /// La lógica de activación y del reloj es independiente de Win32.
 pub struct AutoClicker {
-    proximo: Option<Instant>,
+    reloj: Reloj,
     inicio_actividad: Option<Instant>,
+    esperar_suelta: bool,
     tecla_anterior: bool,
     tecla_armada: bool,
     semilla: u64,
@@ -40,8 +49,9 @@ impl Default for AutoClicker {
 impl AutoClicker {
     fn con_semilla(semilla: u64) -> Self {
         Self {
-            proximo: None,
+            reloj: Reloj::Parado,
             inicio_actividad: None,
+            esperar_suelta: false,
             tecla_anterior: false,
             tecla_armada: false,
             semilla: semilla.max(1),
@@ -49,16 +59,35 @@ impl AutoClicker {
     }
 
     pub fn detener(&mut self) {
-        self.proximo = None;
+        self.reloj = Reloj::Parado;
         self.inicio_actividad = None;
     }
 
     pub fn siguiente_tick(&self) -> Option<Instant> {
-        self.proximo
+        match self.reloj {
+            Reloj::Esperando { proximo, .. } => Some(proximo),
+            _ => None,
+        }
+    }
+
+    /// Un tick puede tardar en consultar el estado o en enviar la entrada.
+    /// El intervalo completo empieza al terminar el envío, sin deuda pendiente.
+    pub fn confirmar_envio(&mut self, enviado: bool, fin: Instant) {
+        if let Reloj::Enviando { tipo, intervalo } = self.reloj {
+            if enviado {
+                self.reloj = Reloj::Esperando {
+                    tipo,
+                    proximo: fin + intervalo,
+                };
+            } else {
+                self.detener();
+            }
+        }
     }
 
     pub fn suspender(&mut self) {
         self.detener();
+        self.esperar_suelta = true;
         self.tecla_armada = false;
     }
 
@@ -135,6 +164,22 @@ impl AutoClicker {
         juego_listo: bool,
         boton_izquierdo: bool,
     ) -> Option<TipoClic> {
+        if !juego_listo {
+            self.suspender();
+            return None;
+        }
+        // No reutilizar un botón que ya estaba pulsado en otra ventana
+        // o que se usó para cerrar el menú.
+        if self.esperar_suelta {
+            if boton_izquierdo {
+                return None;
+            }
+            self.esperar_suelta = false;
+        }
+        if !cfg.auto_clicker_activo() {
+            self.detener();
+            return None;
+        }
         let tipo = match cfg.auto_clicker_activacion {
             ActivacionAutoClicker::Hold if boton_izquierdo => TipoClic::Manteniendo,
             ActivacionAutoClicker::Toggle if !boton_izquierdo => TipoClic::Pulso,
@@ -143,28 +188,47 @@ impl AutoClicker {
                 return None;
             }
         };
-        if !cfg.auto_clicker_activo() || !juego_listo {
-            self.detener();
-            return None;
-        }
-        match self.proximo {
-            None => {
-                self.inicio_actividad = Some(ahora);
-                self.proximo = Some(ahora + self.intervalo(cfg, ahora));
-                None
-            }
-            Some(proximo) if ahora < proximo => None,
-            Some(_) => {
-                self.proximo = Some(ahora + self.intervalo(cfg, ahora));
+        match self.reloj {
+            Reloj::Enviando { .. } => None,
+            Reloj::Esperando {
+                tipo: anterior,
+                proximo,
+            } if anterior == tipo => {
+                if ahora < proximo {
+                    return None;
+                }
+                self.reloj = Reloj::Enviando {
+                    tipo,
+                    intervalo: self.intervalo(cfg, ahora),
+                };
                 Some(tipo)
+            }
+            // Al cambiar de modo, el plazo anterior queda invalidado.
+            _ => {
+                self.inicio_actividad = Some(ahora);
+                self.reloj = Reloj::Esperando {
+                    tipo,
+                    proximo: ahora + self.intervalo(cfg, ahora),
+                };
+                None
             }
         }
     }
 }
 
 /// Envía el par de eventos de ratón al proceso que ya tiene el foco. El
-/// llamador comprueba foco, cursor y estado físico inmediatamente antes.
+/// llamador comprueba foco y estado del botón inmediatamente antes.
 pub fn emitir_clic(tipo: TipoClic) -> bool {
+    emitir_con(tipo, |eventos| unsafe {
+        SendInput(
+            eventos.len() as u32,
+            eventos.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    })
+}
+
+fn emitir_con(tipo: TipoClic, mut enviar: impl FnMut(&[INPUT]) -> u32) -> bool {
     let flags = match tipo {
         TipoClic::Manteniendo => [MOUSEEVENTF_LEFTUP, MOUSEEVENTF_LEFTDOWN],
         TipoClic::Pulso => [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP],
@@ -179,16 +243,13 @@ pub fn emitir_clic(tipo: TipoClic) -> bool {
         },
     };
     let eventos = flags.map(evento);
-    unsafe {
-        let enviados = SendInput(2, eventos.as_ptr(), std::mem::size_of::<INPUT>() as i32);
-        if enviados == 1 {
-            // Si Windows sólo aceptó el primer evento, restaura el estado
-            // previo para no dejar un botón sintético retenido o soltado.
-            let restaurar = evento(flags[1]);
-            SendInput(1, &restaurar, std::mem::size_of::<INPUT>() as i32);
-        }
-        enviados == 2
+    let enviados = enviar(&eventos);
+    if enviados == 1 && tipo == TipoClic::Pulso {
+        // Completar únicamente la liberación del pulso sintético. En Hold
+        // Windows ya soltó el botón y repetir LEFTDOWN podría dejarlo pulsado.
+        enviar(&eventos[1..]);
     }
+    enviados == 2
 }
 
 #[cfg(test)]
@@ -214,6 +275,7 @@ mod tests {
             auto.avanzar(t + paso, &cfg, true, true),
             Some(TipoClic::Manteniendo)
         );
+        auto.confirmar_envio(true, t + paso);
         assert_eq!(
             auto.avanzar(t + paso + Duration::from_millis(1), &cfg, true, true),
             None
@@ -234,6 +296,7 @@ mod tests {
             auto.avanzar(t + paso, &cfg, true, false),
             Some(TipoClic::Pulso)
         );
+        auto.confirmar_envio(true, t + paso);
         assert_eq!(auto.avanzar(t + paso * 2, &cfg, true, true), None);
         assert_eq!(auto.avanzar(t + paso * 3, &cfg, true, false), None);
     }
@@ -266,6 +329,7 @@ mod tests {
             auto.avanzar(t + Duration::from_secs(2), &cfg, true, true),
             Some(TipoClic::Manteniendo)
         );
+        auto.confirmar_envio(true, t + Duration::from_secs(2));
         assert_eq!(
             auto.avanzar(
                 t + Duration::from_secs(2) + Duration::from_millis(1),
@@ -275,6 +339,123 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn un_envio_lento_no_acumula_clics_ni_adelanta_el_siguiente() {
+        let cfg = config_activa();
+        let mut auto = AutoClicker::con_semilla(5);
+        let t = Instant::now();
+        assert_eq!(auto.avanzar(t, &cfg, true, true), None);
+        let paso = auto.siguiente_tick().unwrap() - t;
+        let tarde = t + Duration::from_secs(3);
+        assert_eq!(
+            auto.avanzar(tarde, &cfg, true, true),
+            Some(TipoClic::Manteniendo)
+        );
+        assert_eq!(auto.siguiente_tick(), None);
+        let fin = tarde + paso * 3;
+        assert_eq!(auto.avanzar(fin, &cfg, true, true), None);
+        auto.confirmar_envio(true, fin);
+        auto.confirmar_envio(true, fin + paso);
+        assert_eq!(auto.siguiente_tick(), Some(fin + paso));
+        assert_eq!(
+            auto.avanzar(fin + paso - Duration::from_nanos(1), &cfg, true, true),
+            None
+        );
+        assert_eq!(
+            auto.avanzar(fin + paso, &cfg, true, true),
+            Some(TipoClic::Manteniendo)
+        );
+    }
+
+    #[test]
+    fn desactivar_cancela_tanto_el_plazo_como_una_confirmacion_tardia() {
+        for en_envio in [false, true] {
+            let mut cfg = config_activa();
+            let mut auto = AutoClicker::con_semilla(6);
+            let t = Instant::now();
+            auto.avanzar(t, &cfg, true, true);
+            let vence = auto.siguiente_tick().unwrap();
+            if en_envio {
+                assert_eq!(
+                    auto.avanzar(vence, &cfg, true, true),
+                    Some(TipoClic::Manteniendo)
+                );
+            }
+            let indice = indice_por_id("auto_clicker").unwrap();
+            cfg.alternar_modulo(indice);
+            assert_eq!(auto.avanzar(vence, &cfg, true, true), None);
+            auto.confirmar_envio(true, vence);
+            assert_eq!(auto.siguiente_tick(), None);
+            cfg.alternar_modulo(indice);
+            assert_eq!(auto.avanzar(vence, &cfg, true, true), None);
+            assert_eq!(auto.siguiente_tick(), Some(vence + (vence - t)));
+        }
+    }
+
+    #[test]
+    fn un_boton_pulsado_fuera_del_juego_no_reanuda_hold() {
+        let cfg = config_activa();
+        let mut auto = AutoClicker::con_semilla(7);
+        let t = Instant::now();
+        auto.avanzar(t, &cfg, true, true);
+        let vence = auto.siguiente_tick().unwrap();
+        assert_eq!(auto.avanzar(vence, &cfg, false, true), None);
+        let vuelta = vence + Duration::from_secs(1);
+        assert_eq!(auto.avanzar(vuelta, &cfg, true, true), None);
+        assert_eq!(auto.siguiente_tick(), None);
+        assert_eq!(auto.avanzar(vuelta, &cfg, true, false), None);
+        assert_eq!(auto.avanzar(vuelta, &cfg, true, true), None);
+        assert_eq!(auto.siguiente_tick(), Some(vuelta + (vence - t)));
+    }
+
+    #[test]
+    fn cambiar_de_modo_o_fallar_el_envio_cancela_el_plazo_anterior() {
+        let mut cfg = config_activa();
+        let mut auto = AutoClicker::con_semilla(8);
+        let t = Instant::now();
+        auto.avanzar(t, &cfg, true, true);
+        let vence = auto.siguiente_tick().unwrap();
+        cfg.auto_clicker_activacion = ActivacionAutoClicker::Toggle;
+        assert_eq!(auto.avanzar(vence, &cfg, true, false), None);
+        let segundo = auto.siguiente_tick().unwrap();
+        assert_eq!(segundo, vence + (vence - t));
+        assert_eq!(
+            auto.avanzar(segundo, &cfg, true, false),
+            Some(TipoClic::Pulso)
+        );
+        auto.confirmar_envio(false, segundo);
+        assert_eq!(auto.siguiente_tick(), None);
+        assert_eq!(auto.avanzar(segundo, &cfg, true, false), None);
+    }
+
+    #[test]
+    fn un_envio_parcial_solo_puede_reintentar_una_liberacion() {
+        for tipo in [TipoClic::Manteniendo, TipoClic::Pulso] {
+            for aceptados in 0..=2 {
+                let mut intentos = 0;
+                let completo = emitir_con(tipo, |eventos| {
+                    intentos += 1;
+                    if intentos == 1 {
+                        assert_eq!(eventos.len(), 2);
+                        aceptados
+                    } else {
+                        assert_eq!(eventos.len(), 1);
+                        assert_eq!(eventos[0].r#type, INPUT_MOUSE);
+                        // emitir_con construye todos los eventos con la variante mi.
+                        assert_eq!(
+                            unsafe { eventos[0].Anonymous.mi.dwFlags },
+                            MOUSEEVENTF_LEFTUP
+                        );
+                        1
+                    }
+                });
+                assert_eq!(completo, aceptados == 2);
+                let liberar = tipo == TipoClic::Pulso && aceptados == 1;
+                assert_eq!(intentos, if liberar { 2 } else { 1 });
+            }
+        }
     }
 
     #[test]

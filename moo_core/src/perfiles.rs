@@ -101,7 +101,8 @@ fn aplicar(datos: &[u8], cfg: &mut Config) -> Result<usize, String> {
                 };
             }
             "auto_clicker" => {
-                nuevo.modulos[i] = activo;
+                // Un perfil puede ajustar la frecuencia, nunca iniciar una pulsación.
+                nuevo.modulos[i] &= activo;
                 if let Some(v) = ajustes.get("target_cps") {
                     let cps = v.as_f64().ok_or("invalid cps value")?;
                     nuevo.auto_clicker_cps =
@@ -160,10 +161,7 @@ mod tests {
         esperado.arraylist = false;
         esperado.auto_clicker_cps = 16;
         esperado.modulos[indice_por_id("item_esp").unwrap()] = true;
-        esperado.modulos[sprint] = false;
-        for id in ["notifications", "auto_clicker"] {
-            esperado.modulos[indice_por_id(id).unwrap()] = true;
-        }
+        esperado.modulos[indice_por_id("notifications").unwrap()] = true;
         let datos = br#"{
             "Mod Overlay": {},
             "Watermark": {"__on":false},
@@ -175,8 +173,9 @@ mod tests {
             "Fake Lag": {"__on":true},
             "Desconocido": {"__on":true}
         }"#;
-        assert_eq!(aplicar(datos, &mut cfg), Ok(6));
+        assert_eq!(aplicar(datos, &mut cfg), Ok(5));
         assert_eq!(cfg, esperado);
+        assert!(!cfg.auto_clicker_activo());
         assert!(cfg.activo("item_esp"));
         assert!(!cfg.activo("sprint"));
     }

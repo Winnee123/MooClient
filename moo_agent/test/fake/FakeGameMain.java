@@ -57,7 +57,8 @@ public final class FakeGameMain {
         while (System.nanoTime() < until) {
             if (Files.isRegularFile(status)) {
                 String state = new String(Files.readAllBytes(status), StandardCharsets.UTF_8);
-                if (state.contains("protocol=2\nstate=ready") && counter(state, "world_ticks") > 0) {
+                if (state.contains("protocol=3\nstate=ready") && counter(state, "movement") == 3
+                        && counter(state, "world_ticks") > 0) {
                     ready = true;
                     break;
                 }
@@ -137,20 +138,79 @@ public final class FakeGameMain {
         until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
         while (System.nanoTime() < until && game.h.jumps < 2) Thread.sleep(25);
         if (game.h.jumps != 2) throw new AssertionError("A second damage pulse was missed");
+        checkMovementAndInstantTurn(game, target, session.resolveSibling("config.json"));
         sessionActive.set(false);
         sessionHeartbeat.interrupt();
         sessionHeartbeat.join(1000);
         if (sessionHeartbeat.isAlive()) throw new AssertionError("Heartbeat did not stop");
         Thread.sleep(950);
+        if (game.h.sprinting) throw new AssertionError("Expired session left Sprint active");
         checkStopped(game, 2, "Expired HUD after forced exit");
         writeSession(session, true);
         until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(650);
         while (System.nanoTime() < until && game.h.y == 0) Thread.sleep(10);
         if (game.h.y == 0) throw new AssertionError("Fresh HUD could not re-enable Aim Assist");
         writeSession(session, false);
-        Thread.sleep(100);
+        Thread.sleep(150);
+        if (game.h.sprinting) throw new AssertionError("Explicit close left Sprint active");
         checkStopped(game, 2, "Explicit close");
-        System.out.println("Synthetic game Aim Assist and Jump Reset passed (startup, forced exit, close)");
+        System.out.println("Synthetic game passed (visible Silent, Sprint, No Jump Delay, Jump Reset, startup, forced exit, close)");
+    }
+
+    private static void checkMovementAndInstantTurn(ave game, bde target, Path config) throws Exception {
+        game.gameThread.submit(() -> {
+            game.t.ai.h = false;
+            game.h.au = 0;
+            game.h.b.b = 1f;
+            game.h.bn = 5;
+            game.t.ac.h = false;
+        }).get();
+        Files.write(config, ("{\"aim_modo\":\"silent\",\"aim_silent_fov\":75,"
+                + "\"aim_silent_alcance\":50}").getBytes(StandardCharsets.UTF_8));
+        Thread.sleep(300);
+        if (!game.h.sprinting || game.h.bn != 5) throw new AssertionError("Movement toggles crossed");
+        game.gameThread.submit(() -> {
+            game.t.ac.h = true;
+            game.h.C = false;
+            game.h.b.d = true;
+        }).get();
+        Thread.sleep(180);
+        if (game.h.sprinting || game.h.bn != 5) throw new AssertionError("Crouch or airborne gating failed");
+        game.gameThread.submit(() -> {
+            game.h.b.d = false;
+            game.h.C = true;
+            game.h.food.level = 6;
+        }).get();
+        Thread.sleep(180);
+        if (game.h.sprinting || game.h.bn != 0 || game.h.jumps != 2) {
+            throw new AssertionError("Hunger check or cooldown reset failed");
+        }
+        game.gameThread.submit(() -> {
+            game.h.food.level = 20;
+            game.h.A = game.h.y = 360f;
+            game.h.B = game.h.z = 0;
+            target.s = 3.0;
+            target.u = 1.5;
+            game.h.turns = 0;
+            game.t.ai.h = true;
+        }).get();
+        Thread.sleep(200);
+        double expected = 360.0 - Math.toDegrees(Math.atan2(3, 1.5));
+        if (!game.h.sprinting || Math.abs(game.h.y - expected) > 0.001
+                || Math.abs(game.h.A - game.h.y) > 0.001 || game.h.turns != 1) {
+            throw new AssertionError("Silent did not turn visibly in one update: " + game.h.y
+                    + " turns=" + game.h.turns);
+        }
+        game.gameThread.submit(() -> { game.m = new Object(); game.h.bn = 7; }).get();
+        Thread.sleep(180);
+        if (game.h.sprinting || game.h.bn != 7) throw new AssertionError("Menu did not suspend movement");
+        String paused = new String(Files.readAllBytes(config.resolveSibling("bridge.status")), StandardCharsets.UTF_8);
+        if (!paused.contains("state=paused\n")) throw new AssertionError("HUD was not told to pause input");
+        game.gameThread.submit(() -> game.m = null).get();
+        Thread.sleep(180);
+        if (!game.h.sprinting || game.h.bn != 0) throw new AssertionError("Movement did not resume");
+        String resumed = new String(Files.readAllBytes(config.resolveSibling("bridge.status")), StandardCharsets.UTF_8);
+        if (!resumed.contains("state=ready\n")) throw new AssertionError("HUD was not told to resume input");
     }
 
     private static void checkStopped(ave game, int expectedJumps, String scenario) throws Exception {
@@ -172,7 +232,7 @@ public final class FakeGameMain {
         Path temp = session.resolveSibling("session.status.tmp");
         String pid = ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
         Files.write(temp, ("active=" + (active ? 1 : 0)
-                + "\npid=42\ngame_pid=" + pid + "\naim=1\njump=1\nupdated_ms="
+                + "\npid=42\ngame_pid=" + pid + "\naim=1\njump=1\nsprint=1\nno_jump_delay=1\nupdated_ms="
                 + System.currentTimeMillis() + "\n")
                 .getBytes(StandardCharsets.UTF_8));
         Files.move(temp, session, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -208,8 +268,11 @@ abstract class pk {
     private final int id;
     public double s, t, u;
     public volatile float y, z, A, B, K;
-    public int turns;
-    public boolean C;
+    public volatile int turns;
+    public boolean C, D;
+    public volatile boolean sprinting;
+    public boolean aw() { return sprinting; }
+    public void d(boolean value) { sprinting = value; }
     public pk m;
     public boolean invisible, water, lava;
 
@@ -232,6 +295,9 @@ abstract class pk {
 
 abstract class pr extends pk {
     public int au;
+    public volatile int bn;
+    public boolean blind;
+    public boolean a(pe potion) { return blind; }
     public boolean alive = true;
     pr(int id) { super(id); }
     public boolean ai() { return alive; }
@@ -239,6 +305,8 @@ abstract class pr extends pk {
 }
 
 abstract class wn extends pr {
+    public xg food = new xg();
+    public xg cl() { return food; }
     public wl bA = new wl();
     public boolean spectator, using;
     public volatile int jumps;
@@ -251,11 +319,18 @@ abstract class wn extends pr {
     public void bF() { jumps++; }
 }
 
-final class bew extends wn { bew(int id) { super(id); } }
+final class bew extends wn {
+    public beu b = new beu();
+    public boolean av() { return b.d; }
+    bew(int id) { super(id); }
+}
+final class beu { public float b; public boolean d; }
+final class pe { public static final pe q = new pe(); }
+final class xg { public int level = 20; public int a() { return level; } }
 final class bde extends wn { bde(int id) { super(id); } }
 class adm { public final List<wn> j = new ArrayList<wn>(); }
 final class bdb extends adm {}
-final class wl { public boolean b; }
-final class avh { public avb ai = new avb(); }
+final class wl { public boolean b, c; }
+final class avh { public avb ai = new avb(), ac = new avb(), ad = new avb(), ae = new avb(); }
 final class avb { public boolean h; public boolean d() { return h; } }
 final class auh { public Kind a; enum Kind { MISS, BLOCK, ENTITY } }

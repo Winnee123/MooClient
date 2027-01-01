@@ -17,101 +17,134 @@ fn epoch_ms() -> u64 {
         })
 }
 
-fn ready_status(text: &str, expected_pid: u32, now_ms: u64) -> bool {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Features {
+    pub silent: bool,
+    pub sprint: bool,
+    pub no_jump_delay: bool,
+    pub paused: bool,
+}
+
+fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> {
     if expected_pid == 0 {
-        return false;
+        return None;
     }
     let (mut state, mut pid, mut updated_ms, mut world_ticks) = (None, None, None, None);
-    let mut compatible = false;
+    let mut protocol = None;
+    let mut movement = None;
     let (mut aim_applied, mut jump_applied) = (None, None);
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
-            return false;
+            return None;
         };
         match key {
-            "protocol" if !compatible && value == "2" => compatible = true,
+            "protocol" if protocol.is_none() => protocol = Some(value),
+            "movement" if movement.is_none() => movement = Some(value.parse::<u8>().ok()?),
             "state" if state.is_none() => state = Some(value),
             "pid" if pid.is_none() => {
                 pid = Some(match value.parse::<u32>() {
                     Ok(value) => value,
-                    Err(_) => return false,
+                    Err(_) => return None,
                 })
             }
             "updated_ms" if updated_ms.is_none() => {
                 updated_ms = Some(match value.parse::<u64>() {
                     Ok(value) => value,
-                    Err(_) => return false,
+                    Err(_) => return None,
                 })
             }
             "world_ticks" if world_ticks.is_none() => {
                 world_ticks = Some(match value.parse::<u64>() {
                     Ok(value) => value,
-                    Err(_) => return false,
+                    Err(_) => return None,
                 })
             }
             "aim_applied" if aim_applied.is_none() => {
                 aim_applied = Some(match value.parse::<u64>() {
                     Ok(value) => value,
-                    Err(_) => return false,
+                    Err(_) => return None,
                 })
             }
             "jump_applied" if jump_applied.is_none() => {
                 jump_applied = Some(match value.parse::<u64>() {
                     Ok(value) => value,
-                    Err(_) => return false,
+                    Err(_) => return None,
                 })
             }
-            _ => return false,
+            _ => return None,
         }
     }
     let Some(updated_ms) = updated_ms else {
-        return false;
+        return None;
     };
-    compatible
-        && state == Some("ready")
+    let features = match (protocol, movement) {
+        (Some("2"), None) => Features::default(),
+        (Some("3"), Some(flags @ 0..=3)) => Features {
+            silent: true,
+            sprint: flags & 1 != 0,
+            no_jump_delay: flags & 2 != 0,
+            paused: state == Some("paused"),
+        },
+        _ => return None,
+    };
+    ((state == Some("ready") || features.paused)
         && pid == Some(expected_pid)
         && world_ticks.is_some_and(|ticks| ticks > 0)
         && aim_applied.is_some()
         && jump_applied.is_some()
         && updated_ms <= now_ms.saturating_add(2_000)
-        && now_ms.saturating_sub(updated_ms) <= MAX_AGE_MS
+        && now_ms.saturating_sub(updated_ms) <= MAX_AGE_MS)
+        .then_some(features)
 }
 
-pub(crate) fn ready_for_pid(pid: u32) -> bool {
+#[cfg(test)]
+fn ready_status(text: &str, expected_pid: u32, now_ms: u64) -> bool {
+    capabilities(text, expected_pid, now_ms).is_some()
+}
+
+pub(crate) fn ready_for_pid(pid: u32) -> Option<Features> {
     let Some(root) = std::env::var_os("LOCALAPPDATA") else {
-        return false;
+        return None;
     };
     let path = PathBuf::from(root).join("MooClient").join("bridge.status");
     let Ok(metadata) = fs::metadata(&path) else {
-        return false;
+        return None;
     };
     if !metadata.is_file() || metadata.len() > MAX_STATUS_BYTES {
-        return false;
+        return None;
     }
-    fs::read_to_string(path).is_ok_and(|status| ready_status(&status, pid, epoch_ms()))
+    capabilities(&fs::read_to_string(path).ok()?, pid, epoch_ms())
 }
 
 /// Los permisos pertenecen al HUD de la partida en primer plano. Nunca se
 /// recuperan de config.json ni se renuevan desde un hilo independiente.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Permissions {
+    pub aim: bool,
+    pub jump: bool,
+    pub sprint: bool,
+    pub no_jump_delay: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct HudSession {
     path: Option<PathBuf>,
-    last: Option<(u32, bool, bool, Instant)>,
+    last: Option<(u32, Permissions, Instant)>,
 }
 
 impl HudSession {
     pub(crate) fn publish(
         &mut self,
         game: u32,
-        aim: bool,
-        jump: bool,
+        permissions: Permissions,
         now: Instant,
     ) -> io::Result<()> {
-        if game == 0 || !(aim || jump) {
+        if game == 0 || permissions == Permissions::default() {
             return self.stop();
         }
-        if let Some((prev_game, prev_aim, prev_jump, sent)) = self.last {
-            if (game, aim, jump) == (prev_game, prev_aim, prev_jump)
+        if let Some((prev_game, previous, sent)) = self.last {
+            if game == prev_game
+                && permissions == previous
                 && now.duration_since(sent) < Duration::from_millis(250)
             {
                 return Ok(());
@@ -122,20 +155,36 @@ impl HudSession {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA"))?;
             self.path = Some(PathBuf::from(local).join("MooClient/session.status"));
         }
-        self.write(game, aim, jump)?;
-        self.last = Some((game, aim, jump, now));
+        self.write(game, permissions)?;
+        self.last = Some((game, permissions, now));
         Ok(())
     }
 
-    fn write(&self, game: u32, aim: bool, jump: bool) -> io::Result<()> {
+    fn write(&self, game: u32, permissions: Permissions) -> io::Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
+        };
+        let Permissions {
+            aim,
+            jump,
+            sprint,
+            no_jump_delay,
+        } = permissions;
+        // Sin opciones de movimiento, conserva el formato que acepta el agente v2.
+        let extra = if sprint || no_jump_delay {
+            format!(
+                "sprint={}\nno_jump_delay={}\n",
+                u8::from(sprint),
+                u8::from(no_jump_delay)
+            )
+        } else {
+            String::new()
         };
         super::escribir_archivo(
             path,
             &format!(
-                "active={}\npid={}\ngame_pid={game}\naim={}\njump={}\nupdated_ms={}\n",
-                u8::from(aim || jump),
+                "active={}\npid={}\ngame_pid={game}\naim={}\njump={}\n{extra}updated_ms={}\n",
+                u8::from(permissions != Permissions::default()),
                 std::process::id(),
                 u8::from(aim),
                 u8::from(jump),
@@ -150,7 +199,7 @@ impl HudSession {
                 let owner = format!("pid={}", std::process::id());
                 match fs::read_to_string(path) {
                     Ok(text) if text.lines().any(|line| line == owner) => {
-                        self.write(0, false, false)?;
+                        self.write(0, Permissions::default())?;
                     }
                     Ok(_) => {}
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -230,6 +279,30 @@ mod tests {
     }
 
     #[test]
+    fn v2_solo_aim_y_jump_y_v3_confirma_cada_funcion_de_movimiento() {
+        assert_eq!(capabilities(STATUS, 1234, 10001), Some(Features::default()));
+        let v3 = STATUS.replace("protocol=2", "protocol=3\nmovement=1");
+        assert_eq!(
+            capabilities(&v3, 1234, 10001),
+            Some(Features {
+                silent: true,
+                sprint: true,
+                no_jump_delay: false,
+                paused: false,
+            })
+        );
+        let paused = v3.replace("state=ready", "state=paused");
+        assert!(capabilities(&paused, 1234, 10001).unwrap().paused);
+        assert!(capabilities(&paused, 1234, 21001).is_none());
+        assert!(!ready_status(
+            &v3.replace("movement=1", "movement=4"),
+            1234,
+            10001
+        ));
+        assert!(!ready_status(&format!("{v3}movement=0\n"), 1234, 10001));
+    }
+
+    #[test]
     fn permisos_pertenecen_a_una_partida_y_se_apagan_al_cerrar_el_hud() {
         let path =
             std::env::temp_dir().join(format!("moo-hud-session-{}.status", std::process::id()));
@@ -238,25 +311,74 @@ mod tests {
             path: Some(path.clone()),
             last: None,
         };
-        hud.publish(123, true, false, now).unwrap();
+        hud.publish(
+            123,
+            Permissions {
+                aim: true,
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
         assert!(fs::read_to_string(&path)
             .unwrap()
             .contains("game_pid=123\naim=1\njump=0\n"));
-        hud.publish(123, false, true, now).unwrap();
+        hud.publish(
+            123,
+            Permissions {
+                jump: true,
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
         assert!(fs::read_to_string(&path)
             .unwrap()
             .contains("game_pid=123\naim=0\njump=1\n"));
+        hud.publish(
+            123,
+            Permissions {
+                sprint: true,
+                no_jump_delay: true,
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+        let signal = fs::read_to_string(&path).unwrap();
+        assert!(signal.starts_with("active=1\n"));
+        assert!(signal.contains("aim=0\njump=0\nsprint=1\nno_jump_delay=1\nupdated_ms="));
         drop(hud);
         assert!(fs::read_to_string(&path).unwrap().starts_with("active=0\n"));
         let mut newer = HudSession {
             path: Some(path.clone()),
             last: None,
         };
-        newer.publish(456, true, true, now).unwrap();
+        newer
+            .publish(
+                456,
+                Permissions {
+                    aim: true,
+                    jump: true,
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
         fs::remove_file(&path).unwrap();
         newer.stop().unwrap();
         assert!(newer.last.is_none());
-        newer.publish(456, true, true, now).unwrap();
+        newer
+            .publish(
+                456,
+                Permissions {
+                    aim: true,
+                    jump: true,
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
         assert!(path.is_file());
         fs::write(&path, "active=1\npid=999999999\n").unwrap();
         drop(newer);

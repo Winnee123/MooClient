@@ -40,9 +40,9 @@ pub struct Fotograma<'a> {
     pub minando: bool,
 }
 
-/// Normal y Human mueven la cámara. Silent devuelve una rotación absoluta
-/// destinada al servidor sin mover la cámara; aplicarla requiere un adaptador
-/// de paquetes que aún no pertenece a este motor.
+/// Normal y Human dan un desplazamiento. Silent devuelve el ángulo absoluto
+/// para un giro visible e inmediato. El nombre de la variante Servidor se
+/// mantiene por compatibilidad con el runtime anterior.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SalidaAim<'a> {
     Camara {
@@ -367,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_limita_cada_eje_y_silent_no_pide_mover_la_camara() {
+    fn normal_limita_cada_eje_y_silent_devuelve_el_angulo_completo() {
         let mut cfg = config_activa();
         cfg.aim_normal.fov_grados = 90;
         cfg.aim_normal.alcance_decimas = 60;

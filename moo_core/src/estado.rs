@@ -336,7 +336,7 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
             };
             efecto.guardar = st.config.aim_modo != modo;
             st.config.aim_modo = modo;
-            if modo == ModoAim::Silent {
+            if modo == ModoAim::Silent && !crate::modules::silent_disponible() {
                 if let Some(aim) = crate::modules::indice_por_id("aim_assist") {
                     if st.config.modulos[aim] {
                         st.config.modulos[aim] = false;
@@ -840,11 +840,11 @@ mod tests {
     }
 
     #[test]
-    fn puente_listo_habilita_aim_y_jump_pero_silent_no_activa_aim() {
+    fn silent_y_movimiento_requieren_un_puente_compatible() {
         struct Restablecer;
         impl Drop for Restablecer {
             fn drop(&mut self) {
-                crate::modules::actualizar_puente(false);
+                crate::modules::actualizar_puente(None);
             }
         }
         let _restablecer = Restablecer;
@@ -866,7 +866,7 @@ mod tests {
         assert!(!clic_abajo(&mut st, w, h, x, y).guardar);
         assert!(!st.config.modulo_activo(aim));
 
-        assert!(crate::modules::actualizar_puente(true));
+        assert!(crate::modules::actualizar_puente(Some(Default::default())));
         assert_eq!(
             hit_test_menu(w, h, st.pestana, 0, Some(aim), &st.config, false, x, y),
             Some(Hover::InterruptorModulo(aim))
@@ -882,9 +882,25 @@ mod tests {
         assert!(!clic_abajo(&mut st, w, h, x, y).guardar);
         assert!(!st.config.modulo_activo(aim));
 
+        assert!(!st
+            .config
+            .modulo_disponible(indice_por_id("sprint").unwrap()));
+        assert!(crate::modules::actualizar_puente(Some(
+            crate::bridge::Features {
+                silent: true,
+                sprint: true,
+                no_jump_delay: true,
+                paused: false,
+            }
+        )));
+        assert!(clic_abajo(&mut st, w, h, x, y).guardar);
+        assert!(st.config.modulo_activo(aim));
+        for id in ["sprint", "no_jump_delay"] {
+            assert!(st.config.alternar_modulo(indice_por_id(id).unwrap()));
+            assert!(st.config.activo(id));
+        }
         let human = pagina.aim_modos[2];
         assert!(clic_abajo(&mut st, w, h, human.l + 4, human.t + 4).guardar);
-        assert!(clic_abajo(&mut st, w, h, x, y).guardar);
         assert!(st.config.modulo_activo(aim));
         assert!(st.config.a_json().contains("\"mod_aim_assist\": true"));
 
@@ -905,7 +921,9 @@ mod tests {
         assert!(clic_abajo(&mut st, w, h, x, y).guardar);
         assert!(st.config.modulo_activo(jump));
         assert!(st.config.a_json().contains("\"mod_jump_reset\": true"));
-        assert!(crate::modules::actualizar_puente(false));
+        assert!(crate::modules::actualizar_puente(None));
+        assert!(!st.config.activo("sprint"));
+        assert!(!st.config.activo("no_jump_delay"));
         assert!(!st.config.modulo_activo(aim));
         assert!(!st.config.modulo_activo(jump));
     }

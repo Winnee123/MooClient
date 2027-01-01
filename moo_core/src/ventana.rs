@@ -278,7 +278,11 @@ impl Ventana {
         resultado
     }
 
-    unsafe fn actualizar(&mut self, es_juego: fn(&str) -> bool) -> Result<(), String> {
+    unsafe fn actualizar(
+        &mut self,
+        es_juego: fn(&str) -> bool,
+        fin: &AtomicBool,
+    ) -> Result<(), String> {
         let activa = GetForegroundWindow();
         if activa == self.hwnd {
             self.con_foco = true;
@@ -324,7 +328,7 @@ impl Ventana {
             }
         }
         self.repintar |= self.app.st.animar_aro(Instant::now());
-        if self.app.tick(pid) || self.repintar || cambio || transicion {
+        if self.app.tick(pid, fin) || self.repintar || cambio || transicion {
             self.pintar(w, h)?;
             self.repintar = false;
         }
@@ -432,12 +436,12 @@ pub(crate) fn ejecutar(fin: Arc<AtomicBool>, es_juego: fn(&str) -> bool) -> Resu
                 }
                 ventana.mensaje(&msg);
             }
-            if IsWindow(ventana.hwnd) == 0 {
+            if fin.load(Ordering::Acquire) || IsWindow(ventana.hwnd) == 0 {
                 break;
             }
             let ahora = Instant::now();
             if ahora >= proximo {
-                ventana.actualizar(es_juego)?;
+                ventana.actualizar(es_juego, &fin)?;
                 let ms = if ventana.app.st.visible { 16 } else { 80 };
                 proximo = ahora + Duration::from_millis(ms);
                 if let Some(clic) = ventana.app.siguiente_click() {

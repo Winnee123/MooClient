@@ -593,7 +593,10 @@ impl Config {
 
     pub fn modulo_disponible(&self, indice: usize) -> bool {
         MODULOS.get(indice).is_some_and(|modulo| {
-            modulo.disponible() && (modulo.id != "aim_assist" || self.aim_modo != ModoAim::Silent)
+            modulo.disponible()
+                && (modulo.id != "aim_assist"
+                    || self.aim_modo != ModoAim::Silent
+                    || crate::modules::silent_disponible())
         })
     }
 

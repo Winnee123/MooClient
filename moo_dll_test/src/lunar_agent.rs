@@ -16,7 +16,7 @@ const AGENT_JAR: &[u8] = &[];
 
 const MAX_STATUS_BYTES: u64 = 4096;
 const HEARTBEAT_MAX_AGE_MS: u64 = 10_000;
-const BRIDGE_PROTOCOL: u32 = 2;
+const BRIDGE_PROTOCOL: u32 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BridgeState {
@@ -24,6 +24,7 @@ pub enum BridgeState {
     Mapped,
     WaitingWorld,
     Ready,
+    Paused,
     ErrorMappingOrSchedule,
     ErrorTick,
     Stopped,
@@ -36,6 +37,7 @@ impl BridgeState {
             "mapped" => Self::Mapped,
             "waiting_world" => Self::WaitingWorld,
             "ready" => Self::Ready,
+            "paused" => Self::Paused,
             "error_mapping_or_schedule" => Self::ErrorMappingOrSchedule,
             "error_tick" => Self::ErrorTick,
             "stopped" => Self::Stopped,
@@ -58,6 +60,7 @@ pub struct BridgeStatus {
 impl BridgeStatus {
     pub fn parse(text: &str) -> Option<Self> {
         let mut protocol = None;
+        let mut movement = None;
         let mut state = None;
         let mut pid = None;
         let mut updated_ms = None;
@@ -70,6 +73,9 @@ impl BridgeStatus {
                 "protocol" if protocol.is_none() => {
                     protocol = Some(value.parse::<u32>().ok().filter(|&version| version > 0)?)
                 }
+                "movement" if movement.is_none() => {
+                    movement = Some(value.parse::<u8>().ok().filter(|&flags| flags <= 3)?)
+                }
                 "state" if state.is_none() => state = Some(BridgeState::parse(value)?),
                 "pid" if pid.is_none() => pid = Some(value.parse().ok()?),
                 "updated_ms" if updated_ms.is_none() => updated_ms = Some(value.parse().ok()?),
@@ -80,6 +86,9 @@ impl BridgeStatus {
                 }
                 _ => return None,
             }
+        }
+        if (protocol == Some(BRIDGE_PROTOCOL)) != movement.is_some() {
+            return None;
         }
         Some(Self {
             // Original agents published the same counters without a version.
@@ -106,7 +115,7 @@ impl BridgeStatus {
 
     pub fn ready_since(self, selected_ms: u64, now_ms: u64, game_pids: &[u32]) -> bool {
         self.protocol == BRIDGE_PROTOCOL
-            && self.state == BridgeState::Ready
+            && matches!(self.state, BridgeState::Ready | BridgeState::Paused)
             && self.world_ticks > 0
             && self.updated_ms >= selected_ms
             && self.fresh_for_game(now_ms, game_pids)
@@ -198,12 +207,14 @@ mod tests {
 
     #[test]
     fn parses_ready_heartbeat_and_rejects_stale_or_incomplete() {
-        let text = format!("protocol=2\n{LEGACY}");
+        let text = format!("protocol=3\nmovement=3\n{LEGACY}");
         let status = BridgeStatus::parse(&text).unwrap();
-        assert_eq!(status.protocol, 2);
+        assert_eq!(status.protocol, 3);
         assert!(!status.outdated(1005, &[42]));
         assert_eq!(status.aim_applied, 2);
         assert!(status.ready_since(900, 1005, &[42]));
+        let paused = BridgeStatus::parse(&text.replace("state=ready", "state=paused")).unwrap();
+        assert!(paused.ready_since(900, 1005, &[42]));
         assert!(!status.ready_since(900, 1005, &[7]));
         assert!(!status.ready_since(1001, 1005, &[42]));
         assert!(!status.ready_since(900, 11_001, &[42]));
@@ -237,7 +248,11 @@ mod tests {
         for prefix in ["protocol=0\n", "protocol=x\n", "protocol=1\nprotocol=2\n"] {
             assert!(BridgeStatus::parse(&format!("{prefix}{LEGACY}")).is_none());
         }
-        let future = BridgeStatus::parse(&format!("protocol=3\n{LEGACY}")).unwrap();
+        let previous = BridgeStatus::parse(&format!("protocol=2\n{LEGACY}")).unwrap();
+        assert!(previous.outdated(1005, &[42]));
+        assert!(BridgeStatus::parse(&format!("protocol=3\n{LEGACY}")).is_none());
+        assert!(BridgeStatus::parse(&format!("protocol=3\nmovement=4\n{LEGACY}")).is_none());
+        let future = BridgeStatus::parse(&format!("protocol=4\n{LEGACY}")).unwrap();
         assert!(!future.ready_since(900, 1005, &[42]));
         assert!(!future.outdated(1005, &[42]));
     }

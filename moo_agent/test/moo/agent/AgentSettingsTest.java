@@ -24,8 +24,11 @@ public final class AgentSettingsTest {
                 "jump delay must not exceed maximum wait");
 
         AgentSettings silent = AgentSettings.parse("{\"mod_aim_assist\":true,"
-                + "\"aim_modo\":\"silent\"}", 3);
-        check(!silent.aimEnabled, "silent mode must not move the camera");
+                + "\"aim_modo\":\"silent\",\"aim_silent_fov\":71,\"aim_silent_alcance\":32}", 1);
+        check(silent.aimEnabled && silent.aimMode == 1 && !silent.jumpEnabled
+                && silent.aim[0] == 71 && silent.aim[1] == 32, "silent must use its own settings");
+        check(!AgentSettings.parse("{\"aim_modo\":\"silent\",\"mod_aim_assist\":true}", 0)
+                .aimEnabled, "silent requires the active HUD");
 
         AgentSettings clamped = AgentSettings.parse("{\"aim_normal_fov\":999,"
                 + "\"aim_normal_yaw\":-4,\"jump_reset_max_wait_ms\":99999,"
@@ -85,6 +88,19 @@ public final class AgentSettingsTest {
             check(!watcher.refresh(121, 1234).aimEnabled, "missing session must stop aim");
 
             String valid = session(9999, 1234, 1, 1);
+            String movement = session(9999, 1234, 0, 0).replace("updated_ms=",
+                    "sprint=1\nno_jump_delay=1\nupdated_ms=");
+            int moving = AgentSettings.Watcher.permissions(movement, 10000, 1234);
+            AgentSettings controls = AgentSettings.parse("{}", moving);
+            check(controls.sprintEnabled && controls.noJumpDelayEnabled && !controls.aimEnabled
+                    && !controls.jumpEnabled, "independent movement toggles");
+            check(AgentSettings.Watcher.permissions(movement, 10750, 1234) == 0, "expired movement");
+            check(AgentSettings.Watcher.permissions(movement.replace("sprint=1\n", ""), 10000, 1234)
+                    == 0, "partial movement permissions rejected");
+            check(AgentSettings.Watcher.permissions(movement.replace("no_jump_delay=1", "no_jump_delay=0"),
+                    10000, 1234) == 4, "sprint alone");
+            check(AgentSettings.Watcher.permissions(movement.replace("sprint=1", "sprint=0"),
+                    10000, 1234) == 8, "jump delay alone");
             check(AgentSettings.Watcher.permissions(valid, 10000, 1234) == 3, "fresh HUD");
             check(AgentSettings.Watcher.permissions(valid, 10750, 1234) == 0, "expired HUD");
             check(AgentSettings.Watcher.permissions(valid, 9998, 1234) == 0, "future HUD");

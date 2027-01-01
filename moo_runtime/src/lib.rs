@@ -46,7 +46,7 @@ pub struct MooFrame {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct MooOutput {
-    /// 0 = sin salida, 1 = rotación de cámara, 2 = rotación para servidor.
+    /// 0 = sin salida, 1 = desplazamiento de cámara, 2 = ángulos absolutos.
     pub kind: u32,
     /// Identificador opaco suministrado por el host en MooTarget.id.
     pub target_id: u64,
@@ -117,9 +117,8 @@ pub unsafe extern "C" fn moo_runtime_configure(
     0
 }
 
-/// Procesa un snapshot. Retorna 0 si no hay salida, 1 para cámara o 2 para
-/// servidor. El host es responsable de aplicar la salida en el contexto
-/// correcto del juego; este crate no modifica objetos Minecraft.
+/// Procesa un snapshot. Retorna 0 sin salida, 1 para movimiento relativo y
+/// 2 para ángulos absolutos. El host aplica el giro en el hilo del juego.
 #[no_mangle]
 pub unsafe extern "C" fn moo_runtime_tick(
     runtime: *mut MooRuntime,

@@ -391,7 +391,7 @@ impl eframe::App for Moo {
                 if self.estado_cliente != login::EstadoCliente::ActualizarPuente {
                     self.notificacion = Some(login::Notificacion::nueva(
                         "MooClient".to_owned(),
-                        "Puente antiguo. Cierra Lunar y su launcher, abre MooClient y vuelve a jugar.".to_owned(),
+                        "Puente antiguo. Sal de Lunar desde la bandeja, cierra el juego y vuelve a seleccionar MooClient.".to_owned(),
                         Duration::from_secs(12),
                     ));
                 }

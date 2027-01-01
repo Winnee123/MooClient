@@ -654,10 +654,8 @@ unsafe fn pintar_pagina_modulos(
                     ("open hud  ›", tema.acento)
                 } else {
                     (
-                        if modulo.id == "aim_assist" && cfg.aim_modo == ModoAim::Silent {
-                            "silent off"
-                        } else if matches!(modulo.id, "aim_assist" | "jump_reset") {
-                            "bridge off"
+                        if modulo.requiere_puente() {
+                            modulo.estado_puente()
                         } else {
                             "pending"
                         },
@@ -899,8 +897,8 @@ unsafe fn pintar_detalle(
         let disponible = cfg.modulo_disponible(i);
         let limite = if disponible {
             mp.interruptor.l
-        } else if matches!(m.id, "aim_assist" | "jump_reset") {
-            r.r - 62
+        } else if m.requiere_puente() {
+            r.r - 75
         } else {
             r.r
         };
@@ -925,14 +923,10 @@ unsafe fn pintar_detalle(
                 hover == Some(Hover::InterruptorModulo(i)),
                 tema,
             );
-        } else if matches!(m.id, "aim_assist" | "jump_reset") {
+        } else if m.requiere_puente() {
             escribir(
                 hdc,
-                if m.id == "aim_assist" && cfg.aim_modo == ModoAim::Silent {
-                    "silent off"
-                } else {
-                    "bridge off"
-                },
+                m.estado_puente(),
                 Caja::nueva(limite, r.t, r.r, back.b),
                 f.mini,
                 tema.texto_dim,
@@ -973,6 +967,8 @@ unsafe fn pintar_detalle(
             _ => {
                 let texto = if disponible {
                     m.descripcion
+                } else if m.requiere_puente() {
+                    "requires the latest MooClient bridge in a loaded world"
                 } else {
                     "game integration pending"
                 };

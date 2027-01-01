@@ -24,7 +24,7 @@ typedef struct MooFrame {
 } MooFrame;
 
 typedef struct MooOutput {
-    uint32_t kind; /* 0=none, 1=camera delta, 2=server absolute rotation */
+    uint32_t kind; /* 0=none, 1=camera delta, 2=absolute camera angles */
     uint64_t target_id;
     double yaw;
     double pitch;

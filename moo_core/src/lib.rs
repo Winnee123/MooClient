@@ -30,6 +30,7 @@ use panel::Hover;
 use std::{
     collections::VecDeque,
     fs, io,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -59,11 +60,15 @@ pub struct Control {
 
 impl Control {
     pub fn iniciar(es_juego: fn(&str) -> bool) -> io::Result<Self> {
+        let bloqueo = reservar_hud(&carpeta())?;
         let fin = Arc::new(AtomicBool::new(false));
         let bandera = fin.clone();
         let hilo = thread::Builder::new()
             .name("moo-hud".into())
-            .spawn(move || ventana::ejecutar(bandera, es_juego))?;
+            .spawn(move || {
+                let _bloqueo = bloqueo;
+                ventana::ejecutar(bandera, es_juego)
+            })?;
         Ok(Self {
             fin,
             hilo: Some(hilo),
@@ -92,6 +97,25 @@ impl Drop for Control {
     }
 }
 
+// Impide que dos ventanas emitan clics o renueven permisos a la vez.
+// Windows libera el identificador incluso tras un cierre forzado.
+fn reservar_hud(dir: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(dir)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(dir.join("hud.lock"))
+        .map_err(|e| match e.raw_os_error() {
+            Some(32) => io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Ya hay un HUD de MooClient abierto.",
+            ),
+            _ => e,
+        })
+}
+
 fn carpeta() -> PathBuf {
     std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
@@ -116,12 +140,15 @@ fn desarmar_config_anterior(ruta: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         resultado => resultado?,
     };
-    let Ok(mut json) = serde_json::from_str::<serde_json::Value>(texto.trim_start_matches('\u{feff}')) else {
+    let Ok(mut json) =
+        serde_json::from_str::<serde_json::Value>(texto.trim_start_matches('\u{feff}'))
+    else {
         return Ok(());
     };
     let mut cambio = false;
-    for clave in ["mod_aim_assist", "mod_jump_reset"] {
-        if json.get(clave).and_then(|v| v.as_bool()) == Some(true) {
+    for id in MODULOS_DE_SESION {
+        let clave = format!("mod_{id}");
+        if json.get(&clave).and_then(|v| v.as_bool()) == Some(true) {
             json[clave] = false.into();
             cambio = true;
         }
@@ -136,8 +163,16 @@ pub fn preparar_configuracion() -> io::Result<()> {
     desarmar_config_anterior(&carpeta().join("config.json"))
 }
 
+const MODULOS_DE_SESION: [&str; 5] = [
+    "aim_assist",
+    "jump_reset",
+    "auto_clicker",
+    "sprint",
+    "no_jump_delay",
+];
+
 fn desarmar_modulos(cfg: &mut Config) {
-    for id in ["aim_assist", "jump_reset"] {
+    for id in MODULOS_DE_SESION {
         if let Some(i) = modules::indice_por_id(id) {
             cfg.modulos[i] = false;
         }
@@ -197,6 +232,7 @@ struct App {
     st: Estado,
     session: bridge::HudSession,
     game_pid: Option<u32>,
+    conoce_estado_juego: bool,
     dir: PathBuf,
     perfiles: Vec<PathBuf>,
     perfil: usize,
@@ -218,6 +254,7 @@ impl Default for App {
             st,
             session: bridge::HudSession::default(),
             game_pid: None,
+            conoce_estado_juego: false,
             dir,
             perfiles: Vec::new(),
             perfil: 0,
@@ -300,7 +337,7 @@ impl App {
     }
     fn ocultar(&mut self) {
         let _ = self.session.stop();
-        modules::actualizar_puente(false);
+        modules::actualizar_puente(None);
         if soltar(&mut self.st) {
             self.guardar();
         }
@@ -321,6 +358,7 @@ impl App {
         self.st.cursor = (x, y);
         let efecto = clic_abajo(&mut self.st, w, h, x, y);
         if efecto.cerrar_menu {
+            self.auto_clicker.suspender();
             if efecto.guardar {
                 self.guardar();
             }
@@ -379,17 +417,26 @@ impl App {
     fn siguiente_click(&self) -> Option<Instant> {
         self.auto_clicker.siguiente_tick()
     }
-    fn actualizar_partida(&mut self, pid: u32, puente_listo: bool) -> bool {
+    fn actualizar_partida(&mut self, pid: u32, puente_listo: Option<bridge::Features>) -> bool {
         let cambio = modules::actualizar_puente(puente_listo);
-        if self.game_pid.replace(pid).is_some_and(|prev| prev != pid) {
+        let nueva = self.game_pid.replace(pid).is_some_and(|prev| prev != pid);
+        if nueva {
+            self.conoce_estado_juego = false;
+            self.auto_clicker.suspender();
             desarmar_modulos(&mut self.st.config);
-            return true;
         }
-        cambio
+        self.conoce_estado_juego |= puente_listo.is_some();
+        cambio || nueva
     }
-    fn tick(&mut self, pid: u32) -> bool {
+    fn entrada_suspendida(&self, puente: Option<bridge::Features>) -> bool {
+        // Mantener el Auto Clicker local en perfiles sin agente. Si una partida
+        // ya informó su estado, nunca reutilizarlo tras salir del mundo.
+        puente.map_or(self.conoce_estado_juego, |f| f.paused)
+    }
+    fn tick(&mut self, pid: u32, fin: &AtomicBool) -> bool {
         let ahora = Instant::now();
-        let mut pintar = self.actualizar_partida(pid, bridge::ready_for_pid(pid));
+        let puente = bridge::ready_for_pid(pid);
+        let mut pintar = self.actualizar_partida(pid, puente);
         if self.aviso.as_ref().is_some_and(|a| ahora >= a.1) {
             self.aviso = None;
             pintar = true;
@@ -406,20 +453,24 @@ impl App {
         let activas = if self.st.menu_abierto { 0 } else { teclas };
         let clic = self.clics.contar(ahora, self.st.teclas, activas);
         let prev = self.clics.botones[0].len();
-        let entrada = if self.st.menu_abierto {
+        let entrada = if self.st.menu_abierto || self.entrada_suspendida(puente) {
             Err(EstadoEntrada::Menu)
         } else if !self.st.visible {
             Err(EstadoEntrada::SinFoco)
         } else {
             entrada_juego(pid)
         };
-        let listo = entrada.is_ok();
+        let listo = entrada.is_ok() && !fin.load(Ordering::Acquire);
         if self
             .session
             .publish(
                 pid,
-                listo && self.st.config.activo("aim_assist"),
-                listo && self.st.config.activo("jump_reset"),
+                bridge::Permissions {
+                    aim: listo && self.st.config.activo("aim_assist"),
+                    jump: listo && self.st.config.activo("jump_reset"),
+                    sprint: listo && self.st.config.activo("sprint"),
+                    no_jump_delay: listo && self.st.config.activo("no_jump_delay"),
+                },
                 ahora,
             )
             .is_err()
@@ -454,7 +505,7 @@ impl App {
         };
         if let Some(tipo) = self
             .auto_clicker
-            .avanzar(ahora, &self.st.config, listo, boton)
+            .avanzar(Instant::now(), &self.st.config, listo, boton)
         {
             // El foco o el estado físico pueden cambiar entre el muestreo y
             // SendInput. Se comprueban de nuevo antes de emitir el par.
@@ -464,15 +515,23 @@ impl App {
                 TipoClic::Pulso => !sigue_abajo,
             };
             let entrada_final = entrada_juego(pid);
-            if entrada_final.is_ok() && boton_correcto {
-                if emitir_clic(tipo) {
-                    self.clics.botones[0].push_back(ahora);
+            if entrada_final.is_ok() && boton_correcto && !fin.load(Ordering::Acquire) {
+                let enviado = emitir_clic(tipo);
+                let instante_envio = Instant::now();
+                self.auto_clicker.confirmar_envio(enviado, instante_envio);
+                if enviado {
+                    self.clics.botones[0].push_back(instante_envio);
                     diagnostico = Some(EstadoEntrada::Enviado);
                 } else {
+                    if let Some(i) = modules::indice_por_id("auto_clicker") {
+                        self.st.config.modulos[i] = false;
+                    }
+                    self.avisar("auto clicker stopped after an input error");
+                    pintar = true;
                     diagnostico = Some(EstadoEntrada::ErrorEnvio);
                 }
             } else {
-                self.auto_clicker.detener();
+                self.auto_clicker.suspender();
                 diagnostico = Some(if boton_correcto {
                     entrada_final.err().unwrap_or(EstadoEntrada::SinFoco)
                 } else {
