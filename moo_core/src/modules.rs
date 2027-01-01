@@ -3,11 +3,20 @@
 //! Los nombres, descripciones y categorías se extrajeron de `libslinky.dll`
 //! y se mantienen los identificadores de las configuraciones anteriores.
 
-use crate::bridge::Features;
+use crate::bridge::{Features, HudProtocol};
 use std::cell::Cell;
 
 thread_local! {
     static PUENTE_LISTO: Cell<Option<Features>> = const { Cell::new(None) };
+    static MOTIVO: Cell<Option<&'static str>> = const {Cell::new(None)};
+}
+
+pub(crate) fn motivo_puente(reason: Option<&'static str>) -> bool {
+    MOTIVO.with(|prev| prev.replace(reason) != reason)
+}
+
+pub(crate) fn hud_basico() -> bool {
+    PUENTE_LISTO.with(|p| p.get().is_some_and(|f| f.hud == HudProtocol::Basic))
 }
 
 /// Sólo el hilo del HUD conoce el PID de la ventana que está mostrando.
@@ -184,7 +193,7 @@ impl Modulo {
                 "sprint" => f.sprint,
                 "no_jump_delay" => f.no_jump_delay,
                 "aim_assist" | "jump_reset" => true,
-                _ if !f.visual_status && self.visual_del_puente() => false,
+                _ if f.hud == HudProtocol::Unsupported && self.visual_del_puente() => false,
                 _ => f.modules.unwrap_or(0) & extension(self.id) != 0,
             })
         })
@@ -199,9 +208,9 @@ impl Modulo {
 
     pub fn estado_puente(&self) -> &'static str {
         match PUENTE_LISTO.with(Cell::get) {
-            None => "bridge off",
+            None => MOTIVO.with(Cell::get).unwrap_or("bridge off"),
             Some(f)
-                if (!f.visual_status && self.visual_del_puente())
+                if (f.hud == HudProtocol::Unsupported && self.visual_del_puente())
                     || !f.silent
                     || (f.modules.is_none() && extension(self.id) != 0) =>
             {

@@ -27,16 +27,15 @@ el launcher de Lunar: una sesión ya abierta no puede cargar el agente a
 posteriori.
 
 Si ya hay una partida abierta, MooClient inicia el HUD sin tocar el perfil ni
-relanzar Lunar. Una versión nueva del agente solo entra en vigor después de
-cerrar el juego y el launcher, volver a seleccionar MooClient y arrancar el
-juego de nuevo. Un fallo al preparar el perfil se muestra como aviso y no
-cierra el HUD.
+relanzar Lunar. Para actualizar el agente, cierra el juego y sal de Lunar
+desde la bandeja de Windows. Si aparece **Reintentar** en el botón de
+MooClient, púlsalo para volver a preparar el perfil sin cerrar el HUD.
+El agente actualizado se carga al iniciar la siguiente partida.
 
 Los controles del juego, los indicadores de mundo y Auto Clicker empiezan apagados
 cada vez que abres MooClient o reinicias el juego. El HUD guarda los ajustes y mantiene los interruptores
-en memoria. Si el puente es antiguo, aparece el aviso **Reinicia Lunar**.
-Cierra el juego y sal de Lunar desde la bandeja de Windows. Abre el EXE actualizado y selecciona
-MooClient antes de iniciar el perfil 1.8.9.
+en memoria. Abre el EXE actualizado y selecciona MooClient antes de iniciar
+el perfil 1.8.9. El EXE se encarga del JAR.
 
 Con el juego en primer plano y el menú cerrado, el HUD renueva cada 250 ms
 `session.status` con el PID del juego y los módulos habilitados. Cerrar o
@@ -88,9 +87,11 @@ El launcher solo indica que MooClient está activo después de recibir un
 `jump_applied` permiten comprobar acciones reales sin guardar datos de
 jugadores. Con el protocolo 2 siguen disponibles Normal, Human y Jump Reset.
 El protocolo 3 incorpora el giro inmediato y comprueba por separado Sprint y
-No Jump Delay. Si ves **update**, cierra también el launcher antes de volver
-a seleccionar MooClient. **Bridge off** indica que el HUD no ha recibido un
-estado compatible y reciente para la partida en primer plano.
+No Jump Delay. **Entra a un mundo** indica que el agente está conectado
+y espera la partida. **Sin conexión** indica que faltan datos recientes
+del proceso activo. **Error del puente** indica que el agente informó de un
+fallo. Si el error persiste o ves **Reinicia Lunar**, cierra el juego y el
+launcher desde la bandeja y pulsa **Reintentar**.
 
 El protocolo 4 identifica las funciones adicionales de cada partida. Un módulo
 sin soporte no ofrece interruptor. El [catálogo completo](MODULES.md) indica
@@ -99,10 +100,11 @@ El HUD recibe una sola imagen de datos a la vez en memoria compartida. Descarta
 las indicaciones tras 300 ms sin actualización. Los marcadores se ocultan al
 abrir el menú, cambiar de ventana o perder la conexión.
 
-El protocolo 6 amplía los [ajustes de Visuals](VISUALS.md) por clic derecho.
+Con **Activo · básico v5** siguen disponibles Player ESP y los marcadores
+que anuncie la partida. El protocolo 6 amplía los [ajustes de Visuals](VISUALS.md) por clic derecho.
 Los marcadores usan este protocolo para distinguir los tipos de objeto,
 contenedor y proyectil y para mostrar información opcional en las etiquetas.
-Si el HUD indica **update**, la partida todavía usa el agente anterior.
+Si el HUD indica **update**, el agente carece de soporte para esa función.
 Los módulos de escritorio mantienen sus controles sin necesitar una conexión al juego.
 
 ## Estado de validación

@@ -11,6 +11,16 @@ use std::{
 #[test]
 #[ignore = "requires MOO_AGENT_JAR and MOO_HUD_CLASSES after packaging the JNI runtime"]
 fn java_hud_ipc() {
+    comprobar_hud(6);
+}
+
+#[test]
+#[ignore = "requires a protocol 5 build and matching test fixture from the previous release"]
+fn java_hud_ipc_v5() {
+    comprobar_hud(5);
+}
+
+fn comprobar_hud(protocol: u32) {
     let jar = env::var_os("MOO_AGENT_JAR").expect("missing MOO_AGENT_JAR");
     let classes = env::var_os("MOO_HUD_CLASSES").expect("missing MOO_HUD_CLASSES");
     let java = env::var_os("MOO_TEST_JAVA").unwrap_or_else(|| "java".into());
@@ -32,6 +42,26 @@ fn java_hud_ipc() {
         .spawn()
         .expect("start HUD fixture JVM");
     let mut screen = Screen::default();
+    let pid = child.id();
+    let text = format!("protocol={protocol}\nstate=ready\nmovement=3\nmodules=536641533\npid={pid}\nupdated_ms=10000\nworld_ticks=146\naim_applied=0\njump_applied=0\n");
+    let features = crate::bridge::Report::parse(&text, pid, 10001)
+        .ready
+        .unwrap();
+    let legacy = features.hud == crate::HudProtocol::Basic;
+    modules::actualizar_puente(Some(features));
+    let mut cfg = crate::config::Config::default();
+    for id in ["ping_fix", "name_tags", "player_esp"] {
+        assert!(
+            cfg.alternar_modulo(modules::indice_por_id(id).unwrap()),
+            "{id}"
+        );
+    }
+    let mask = modules::activas(&cfg, false);
+    let player = if legacy {
+        "player,5000,5000,500,1000,Sample,100\n"
+    } else {
+        "player,5000,5000,500,1000,Sample,100,14|20|||||\n"
+    };
     let mut received = false;
     let deadline = Instant::now() + Duration::from_secs(15);
     let exit = loop {
@@ -44,21 +74,18 @@ fn java_hud_ipc() {
             child.wait().unwrap();
             break None;
         }
-        let mask = modules::extension("ping_fix")
-            | modules::extension("name_tags")
-            | modules::extension("player_esp");
-        screen.update(child.id(), mask, now);
+        screen.update_for_protocol(child.id(), mask, now, legacy);
         if !received
             && screen.status() == Some("ok")
             && screen.frame.contains("ping,0,0,0,0,76\n")
-            && screen
-                .frame
-                .contains("player,5000,5000,500,1000,Sample,100,14|20|||||\n")
+            && screen.frame.contains(player)
         {
-            received = crate::tests::verificar_marcadores_reales(std::mem::take(&mut screen));
+            received =
+                crate::tests::verificar_marcadores_reales(std::mem::take(&mut screen), legacy);
         }
         thread::sleep(Duration::from_millis(10));
     };
+    modules::actualizar_puente(None);
     let root = temp.canonicalize().unwrap();
     assert_eq!(dir.canonicalize().unwrap().parent(), Some(root.as_path()));
     fs::remove_dir_all(&dir).unwrap();

@@ -16,7 +16,9 @@ corta y usa el mismo método de cámara. No modifica paquetes de red.
 
 Durante el seguimiento, el agente puede solicitar una actualización de cámara
 cada 8 ms. Solo se admite una tarea pendiente. Las tareas con más de 100 ms
-de retraso se descartan. El motor limita cada giro según el tiempo transcurrido
+de retraso liberan los controles y actualizan el estado de espera o pausa
+sin ejecutar entradas atrasadas ni incrementar el contador de ticks.
+El motor limita cada giro según el tiempo transcurrido
 y cede al movimiento manual. Si la mira ya está sobre un jugador, el puente
 deja de corregir. El movimiento y la lectura del daño conservan su propio
 intervalo. El agente lee la configuración fuera del hilo del juego.
@@ -92,7 +94,11 @@ se reintenta al siguiente ciclo. `visual_fullbright_brightness` y
 `visual_anti_debuff_reduction` son porcentajes de la configuración del HUD.
 `visual_fullbright_fade_ms` indica el tiempo de transición de gamma y
 `visual_trajectories_ghost` habilita la simulación de arco sin tensar.
-La página de marcadores `Local\MooClient.Hud.v5.{pid}` admite 16 KiB.
+El HUD selecciona la página según el protocolo que anuncia el proceso activo.
+El protocolo 5 usa `Local\MooClient.Hud.v4.{pid}` con 4 KiB para los
+marcadores básicos. El protocolo 6 usa `Local\MooClient.Hud.v5.{pid}`
+con 16 KiB. Al cambiar de protocolo o proceso, el lector descarta la
+página y los marcadores anteriores.
 Cada fila incluye el tipo, cuatro coordenadas normalizadas y una etiqueta.
 Después pueden aparecer la distancia y un campo con datos separados por
 `|`. Las muestras de actores admiten vida, máximo, nombre mostrado, equipo,

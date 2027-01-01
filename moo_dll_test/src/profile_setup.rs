@@ -57,17 +57,7 @@ impl ProfileSetup {
             .prepare("SELECT id, name, type, major_game_version, game_version, loaders, jvm_arguments FROM profiles WHERE type = 'lunar' AND game_version = '1.8.9'")
             .map_err(db_error)?;
         let rows = query
-            .query_map([], |row| {
-                Ok(ProfileRow {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    kind: row.get(2)?,
-                    major_version: row.get(3)?,
-                    game_version: row.get(4)?,
-                    loaders: row.get(5)?,
-                    jvm_arguments: row.get(6)?,
-                })
-            })
+            .query_map([], ProfileRow::from_row)
             .map_err(db_error)?;
         let mut profiles = Vec::new();
         for row in rows {
@@ -76,15 +66,43 @@ impl ProfileSetup {
                 continue;
             }
             let managed =
-                managed_ranges(row.jvm_arguments.as_deref().unwrap_or(""), &self.agent_dir)?;
+                managed_range(row.jvm_arguments.as_deref().unwrap_or(""), &self.agent_dir)?;
             profiles.push(EligibleProfile {
                 id: row.id,
-                name: row.name,
+                name: row.name.unwrap_or_default(),
                 game_version: row.game_version,
-                agent_installed: !managed.is_empty(),
+                agent_installed: managed.is_some(),
             });
         }
         Ok(profiles)
+    }
+
+    /// A previous MooClient installation distinguishes an existing choice.
+    /// Profile names and database order are never used to resolve a tie.
+    pub fn selected_standard_profile(&self) -> Result<String, String> {
+        let profiles = self.eligible_profiles()?;
+        let selected = match profiles.as_slice() {
+            [] => {
+                return Err(
+                    "Crea en Lunar un perfil estándar 1.8.9 sin Forge para MooClient.".to_owned(),
+                )
+            }
+            [profile] => profile,
+            _ => {
+                let mut installed = profiles.iter().filter(|p| p.agent_installed);
+                match (installed.next(), installed.next()) {
+                    (Some(profile), None) => profile,
+                    _ => return Err("Hay varios perfiles Lunar 1.8.9 y no se puede identificar uno solo para MooClient. No se modificó ninguno.".to_owned()),
+                }
+            }
+        };
+        if selected.id.trim().is_empty()
+            || selected.id.len() > 128
+            || selected.id.chars().any(char::is_control)
+        {
+            return Err("El identificador del perfil de Lunar no es válido.".to_owned());
+        }
+        Ok(selected.id.clone())
     }
 
     /// Appends or updates only MooClient's -javaagent argument on the selected profile.
@@ -95,35 +113,41 @@ impl ProfileSetup {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let profile = read_profile(&transaction, profile_id)?;
+        let mut profile = read_profile(&transaction, profile_id)?;
         if !profile.is_standard_lunar_189() {
             return Err("El perfil seleccionado no es Lunar 1.8.9 estándar sin Forge.".to_owned());
         }
-        let old = profile.jvm_arguments.unwrap_or_default();
-        let managed = managed_ranges(&old, &self.agent_dir)?;
-        let (next, outcome) = match managed.as_slice() {
-            [] if old.is_empty() => (argument, InstallOutcome::Installed),
-            [] => (format!("{old} {argument}"), InstallOutcome::Installed),
-            [range] if old[range.clone()] == argument => (old, InstallOutcome::AlreadyInstalled),
-            [range] => {
+        let old = profile.jvm_arguments.take().unwrap_or_default();
+        let (next, outcome) = match managed_range(&old, &self.agent_dir)? {
+            None if old.is_empty() => (argument, InstallOutcome::Installed),
+            None => (format!("{old} {argument}"), InstallOutcome::Installed),
+            Some(range) if agent_path(&old[range.clone()]) == agent_path(&argument) => {
+                (old, InstallOutcome::AlreadyInstalled)
+            }
+            Some(range) => {
                 let mut updated = old;
-                updated.replace_range(range.clone(), &argument);
+                updated.replace_range(range, &argument);
                 (updated, InstallOutcome::Updated)
             }
-            _ => {
-                return Err(
-                    "El perfil contiene varios agentes de MooClient; revisa sus argumentos JVM."
-                        .to_owned(),
-                )
-            }
         };
+        profile.jvm_arguments = Some(next);
         if outcome != InstallOutcome::AlreadyInstalled {
-            transaction
+            let changed = transaction
                 .execute(
                     "UPDATE profiles SET jvm_arguments = ?1 WHERE id = ?2",
-                    params![next, profile_id],
+                    params![profile.jvm_arguments, profile_id],
                 )
                 .map_err(db_error)?;
+            if changed != 1 {
+                return Err("Lunar no actualizó exactamente un perfil.".to_owned());
+            }
+        }
+        // Verify after any SQLite triggers have run. Returning before commit
+        // drops the rusqlite transaction and rolls back the entire update.
+        if read_profile(&transaction, profile_id)? != profile {
+            return Err(
+                "La verificación del perfil de Lunar falló. Se revirtió el cambio.".to_owned(),
+            );
         }
         self.ensure_idle()?;
         transaction.commit().map_err(db_error)?;
@@ -139,25 +163,18 @@ impl ProfileSetup {
             .map_err(db_error)?;
         let profile = read_profile(&transaction, profile_id)?;
         let old = profile.jvm_arguments.unwrap_or_default();
-        let managed = managed_ranges(&old, &self.agent_dir)?;
-        let removed =
-            match managed.as_slice() {
-                [] => false,
-                [range] => {
-                    let next = remove_argument(&old, range.clone());
-                    transaction
-                        .execute(
-                            "UPDATE profiles SET jvm_arguments = ?1 WHERE id = ?2",
-                            params![if next.is_empty() { None } else { Some(next) }, profile_id],
-                        )
-                        .map_err(db_error)?;
-                    true
-                }
-                _ => return Err(
-                    "El perfil contiene varios agentes de MooClient; revisa sus argumentos JVM."
-                        .to_owned(),
-                ),
-            };
+        let removed = if let Some(range) = managed_range(&old, &self.agent_dir)? {
+            let next = remove_argument(&old, range);
+            transaction
+                .execute(
+                    "UPDATE profiles SET jvm_arguments = ?1 WHERE id = ?2",
+                    params![if next.is_empty() { None } else { Some(next) }, profile_id],
+                )
+                .map_err(db_error)?;
+            true
+        } else {
+            false
+        };
         self.ensure_idle()?;
         transaction.commit().map_err(db_error)?;
         Ok(removed)
@@ -211,9 +228,10 @@ fn db_error(error: rusqlite::Error) -> String {
     format!("Error en la base de perfiles de Lunar: {error}")
 }
 
+#[derive(PartialEq, Eq)]
 struct ProfileRow {
     id: String,
-    name: String,
+    name: Option<String>,
     kind: String,
     major_version: String,
     game_version: String,
@@ -222,6 +240,18 @@ struct ProfileRow {
 }
 
 impl ProfileRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            kind: row.get(2)?,
+            major_version: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            game_version: row.get(4)?,
+            loaders: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+            jvm_arguments: row.get(6)?,
+        })
+    }
+
     fn is_standard_lunar_189(&self) -> bool {
         self.kind == "lunar"
             && self.major_version == "1.8"
@@ -236,11 +266,7 @@ fn read_profile(connection: &Connection, id: &str) -> Result<ProfileRow, String>
         .query_row(
             "SELECT id, name, type, major_game_version, game_version, loaders, jvm_arguments FROM profiles WHERE id = ?1",
             [id],
-            |row| Ok(ProfileRow {
-                id: row.get(0)?, name: row.get(1)?, kind: row.get(2)?,
-                major_version: row.get(3)?, game_version: row.get(4)?,
-                loaders: row.get(5)?, jvm_arguments: row.get(6)?,
-            }),
+            ProfileRow::from_row,
         )
         .optional()
         .map_err(db_error)?
@@ -253,7 +279,18 @@ fn is_moo_jar_name(name: &str) -> bool {
         .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-fn managed_ranges(input: &str, agent_dir: &Path) -> Result<Vec<Range<usize>>, String> {
+// Lunar may quote either the argument as a whole or only its path.
+fn agent_path(raw: &str) -> Option<&str> {
+    fn unquote(s: &str) -> &str {
+        s.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(s)
+    }
+    let path = unquote(unquote(raw).strip_prefix("-javaagent:")?);
+    (!path.contains('"')).then_some(path)
+}
+
+fn managed_range(input: &str, agent_dir: &Path) -> Result<Option<Range<usize>>, String> {
     let dir = agent_dir
         .to_str()
         .ok_or_else(|| "La ruta del agente no es Unicode válido.".to_owned())?;
@@ -263,23 +300,18 @@ fn managed_ranges(input: &str, agent_dir: &Path) -> Result<Vec<Range<usize>>, St
             .replace('/', "\\")
             .to_lowercase()
     );
-    let mut result = Vec::new();
+    let mut result = None;
     for range in argument_ranges(input)? {
-        let raw = &input[range.clone()];
-        let Some(path) = raw.strip_prefix("-javaagent:") else {
+        let Some(path) = agent_path(&input[range.clone()]) else {
             continue;
         };
-        let path = path
-            .strip_prefix('"')
-            .and_then(|p| p.strip_suffix('"'))
-            .unwrap_or(path);
-        if path.contains('"') {
-            continue;
-        }
         let normalized = path.replace('/', "\\").to_lowercase();
         if let Some(filename) = normalized.strip_prefix(&prefix) {
             if !filename.contains('\\') && is_moo_jar_name(filename) {
-                result.push(range);
+                if result.is_some() {
+                    return Err("El perfil contiene varios agentes de MooClient. Revisa sus argumentos JVM.".to_owned());
+                }
+                result = Some(range);
             }
         }
     }
@@ -402,8 +434,102 @@ mod tests {
         let profiles = setup.eligible_profiles().unwrap();
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].id, "plain");
+        assert_eq!(setup.selected_standard_profile().unwrap(), "plain");
         assert!(setup.install("forge", &jar).is_err());
         assert_eq!(args(&setup, "forge"), None);
+    }
+
+    #[test]
+    fn selects_only_a_unique_existing_installation_among_standard_profiles() {
+        let (_root, setup, jar) = fixture();
+        let db = Connection::open(&setup.database).unwrap();
+        db.execute_batch(
+            r#"UPDATE profiles SET name = 'MooClient' WHERE id = 'plain';
+               INSERT INTO profiles VALUES ('second', NULL, 'lunar', '1.8', '1.8.9', '[ "ichor" ]', NULL);
+               INSERT INTO profiles VALUES ('incomplete', 'MooClient', 'lunar', NULL, '1.8.9', NULL, NULL);
+               INSERT INTO profiles VALUES ('other', 'MooClient', 'lunar', '1.7', '1.7.10', '["ichor"]', NULL);"#,
+        ).unwrap();
+        assert!(setup.selected_standard_profile().is_err());
+        let original = args(&setup, "plain");
+        let old = setup
+            .agent_dir
+            .join(format!("moo-agent-{}.jar", "b".repeat(64)));
+        let other = r#"-Dname="partida número 2"  -javaagent:"C:\Other Mods\other.jar""#;
+        db.execute(
+            "UPDATE profiles SET jvm_arguments = ?1 WHERE id IN ('second','forge','other')",
+            [format!(r#"{other} "-javaagent:{}"  -Xss4m"#, old.display())],
+        )
+        .unwrap();
+        let id = setup.selected_standard_profile().unwrap();
+        assert_eq!(id, "second");
+        assert_eq!(setup.install(&id, &jar).unwrap(), InstallOutcome::Updated);
+        let expected = format!("{other} {}  -Xss4m", setup.agent_argument(&jar).unwrap());
+        assert_eq!(args(&setup, &id), Some(expected));
+        assert_eq!(args(&setup, "plain"), original);
+        assert_eq!(
+            setup.install(&id, &jar).unwrap(),
+            InstallOutcome::AlreadyInstalled
+        );
+        db.execute(
+            "UPDATE profiles SET jvm_arguments = ?1 WHERE id = 'plain'",
+            [setup.agent_argument(&jar).unwrap()],
+        )
+        .unwrap();
+        assert!(setup.selected_standard_profile().is_err());
+        db.execute("DELETE FROM profiles WHERE id IN ('plain','second')", [])
+            .unwrap();
+        assert!(setup.selected_standard_profile().is_err());
+    }
+
+    #[test]
+    fn accepts_a_fully_quoted_argument_but_never_duplicates_it() {
+        let (_root, setup, jar) = fixture();
+        let db = Connection::open(&setup.database).unwrap();
+        let whole = format!(r#""-javaagent:{}""#, jar.display());
+        let update = "UPDATE profiles SET jvm_arguments = ?1 WHERE id = 'plain'";
+        db.execute(update, [&whole]).unwrap();
+        assert_eq!(
+            setup.install("plain", &jar).unwrap(),
+            InstallOutcome::AlreadyInstalled
+        );
+        assert_eq!(args(&setup, "plain").as_deref(), Some(whole.as_str()));
+        let duplicate = format!("{whole} {}", setup.agent_argument(&jar).unwrap());
+        db.execute(update, [&duplicate]).unwrap();
+        assert!(setup.selected_standard_profile().is_err());
+        assert!(setup.install("plain", &jar).is_err());
+        assert_eq!(args(&setup, "plain"), Some(duplicate));
+    }
+
+    #[test]
+    fn failed_readback_rolls_back_the_update_and_any_trigger_changes() {
+        let (_root, setup, jar) = fixture();
+        setup.install("plain", &jar).unwrap();
+        let original = args(&setup, "plain");
+        let next = setup
+            .agent_dir
+            .join(format!("moo-agent-{}.jar", "c".repeat(64)));
+        std::fs::write(&next, b"test update").unwrap();
+        let db = Connection::open(&setup.database).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER alter_arguments AFTER UPDATE OF jvm_arguments ON profiles
+             WHEN NEW.id = 'plain' AND NEW.jvm_arguments <> 'altered'
+             BEGIN
+                 UPDATE profiles SET jvm_arguments = 'altered' WHERE id IN ('plain','forge');
+             END;",
+        )
+        .unwrap();
+        let error = setup.install("plain", &next).unwrap_err();
+        assert!(error.contains("verificación"), "{error}");
+        assert_eq!(args(&setup, "plain"), original);
+        assert_eq!(args(&setup, "forge"), None);
+        db.execute_batch(
+            "DROP TRIGGER alter_arguments;
+             CREATE TRIGGER ignore_write BEFORE UPDATE OF jvm_arguments ON profiles
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+        assert!(setup.install("plain", &next).is_err());
+        assert_eq!(args(&setup, "plain"), original);
     }
 
     #[test]

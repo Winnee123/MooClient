@@ -46,8 +46,28 @@ public final class TargetRulesTest {
         new TargetRulesTest().teamsAndAge();
         new TargetRulesTest().friends();
         new TargetRulesTest().session();
+        new TargetRulesTest().frameDelay();
         new TargetRulesTest().weapons();
         System.out.println("TargetRulesTest OK");
+    }
+
+    private void frameDelay() {
+        LocalModules modules = new LocalModules(Object.class, Local.class, Settings.class,
+                (ctx, bytes) -> 0);
+        Object game = new Object();
+        for (boolean down : new boolean[]{false, true}) {
+            options.keyBindPickBlock.down = down;
+            modules.tick(1, 0, game, world, local, options, null, target, TargetRules.FRIENDS,
+                    true, false, false, false, 1000, 100, 0, false);
+        }
+        check(modules.rules.hudFlags(target) == 2, "friend selected");
+        modules.pause(1, game, world);
+        check(modules.rules.hudFlags(target) == -1, "old input revoked");
+        modules.rules.tick(world, local, options, target, TargetRules.FRIENDS);
+        check(modules.rules.hudFlags(target) == 2, "delayed frame must preserve world list");
+        modules.pause(1, game, null);
+        modules.rules.tick(world, local, options, target, TargetRules.FRIENDS);
+        check(modules.rules.hudFlags(target) == 0, "departing from world must clear friends");
     }
 
     private void support() {

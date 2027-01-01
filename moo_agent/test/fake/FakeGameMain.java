@@ -143,6 +143,7 @@ public final class FakeGameMain {
         while (System.nanoTime() < until && game.h.jumps < 2) Thread.sleep(25);
         if (game.h.jumps != 2) throw new AssertionError("A second damage pulse was missed");
         checkMovementAndInstantTurn(game, target, session.resolveSibling("config.json"));
+        checkDelayedTasks(game, status);
         sessionActive.set(false);
         // Let an in-flight atomic session write finish before the expiry test.
         sessionHeartbeat.join(1000);
@@ -262,6 +263,65 @@ public final class FakeGameMain {
         if (!resumed.contains("state=ready\n")) throw new AssertionError("HUD was not told to resume input");
     }
 
+    private static void checkDelayedTasks(ave game, Path status) throws Exception {
+        // Keep the synthetic HUD lease alive, but make every queued command stale.
+        bdb world = game.f;
+        game.gameThread.submit(() -> {
+            game.taskDelayMs = 175;
+            game.h.A = game.h.y = 0;
+            game.h.turns = 0;
+            game.h.au = 10;
+            game.h.bn = 9;
+        }).get();
+        String paused = awaitStatus(status, "paused", 0);
+        if ((counter(paused, "modules") & 65) != 65 || counter(paused, "movement") != 3
+                || counter(paused, "world_ticks") <= 0) {
+            throw new AssertionError("Paused heartbeat lost mapped capabilities");
+        }
+        String refreshed = awaitStatus(status, "paused", counter(paused, "updated_ms"));
+        for (String name : new String[]{"world_ticks", "aim_applied", "jump_applied"}) {
+            if (counter(refreshed, name) != counter(paused, name)) {
+                throw new AssertionError("Delayed tasks advanced " + name);
+            }
+        }
+        game.gameThread.submit(() -> {
+            if (game.h.sprinting || game.t.aJ != 0.6f || game.h.turns != 0 || game.h.jumps != 2
+                    || game.h.bn != 9) throw new AssertionError("Stale task applied or retained controls");
+            game.taskDelayMs = 0;
+        }).get();
+        String fresh = awaitStatus(status, "ready", counter(refreshed, "updated_ms"));
+        if (counter(fresh, "world_ticks") <= counter(paused, "world_ticks") || game.h.jumps != 2) {
+            throw new AssertionError("Fresh task did not resume safely");
+        }
+        game.gameThread.submit(() -> {
+            game.taskDelayMs = 175;
+            game.f = null;
+            game.h.au = 0;
+        }).get();
+        String waiting = awaitStatus(status, "waiting_world", counter(fresh, "updated_ms"));
+        String next = awaitStatus(status, "waiting_world", counter(waiting, "updated_ms"));
+        if (counter(next, "world_ticks") != counter(waiting, "world_ticks")) {
+            throw new AssertionError("Waiting heartbeat fabricated a tick");
+        }
+        game.gameThread.submit(() -> {
+            game.f = world;
+            game.taskDelayMs = 0;
+        }).get();
+        awaitStatus(status, "ready", counter(next, "updated_ms"));
+        System.out.println("Delayed game-thread tasks released controls, refreshed status and resumed safely");
+    }
+
+    private static String awaitStatus(Path path, String expected, long after) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (System.nanoTime() < deadline) {
+            String text = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+            if (text.contains("state=" + expected + "\n") && counter(text, "updated_ms") > after) return text;
+            if (text.contains("state=error_")) throw new AssertionError("Bridge failed during delay test");
+            Thread.sleep(25);
+        }
+        throw new AssertionError("Missing " + expected + " heartbeat after " + after);
+    }
+
     private static void checkStopped(ave game, int expectedJumps, String scenario) throws Exception {
         game.gameThread.submit(() -> {
             game.h.A = game.h.y = 0.0f;
@@ -317,9 +377,16 @@ final class ave {
     public Object m;
     public boolean r;
     public auh s;
+    int taskDelayMs;
 
     public static ave A() { return INSTANCE; }
-    public Future<?> a(Runnable task) { return gameThread.submit(task); }
+    public Future<?> a(Runnable task) {
+        return gameThread.submit(() -> {
+            if (taskDelayMs > 0) Thread.sleep(taskDelayMs);
+            task.run();
+            return null;
+        });
+    }
 }
 
 abstract class pk {

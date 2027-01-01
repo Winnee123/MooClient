@@ -9,6 +9,28 @@ use std::{
 const MAX_STATUS_BYTES: u64 = 4096;
 const MAX_AGE_MS: u64 = 10_000;
 
+// Shared by the launcher and HUD. A version is usable only when its
+// corresponding frame layout is understood.
+pub const BRIDGE_PROTOCOL: u32 = 6;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HudProtocol {
+    #[default]
+    Unsupported,
+    Basic,
+    Detailed,
+}
+
+impl HudProtocol {
+    pub fn for_version(protocol: u32) -> Self {
+        match protocol {
+            5 => Self::Basic,
+            BRIDGE_PROTOCOL => Self::Detailed,
+            _ => Self::Unsupported,
+        }
+    }
+}
+
 pub(crate) fn epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -23,7 +45,7 @@ pub(crate) struct Features {
     pub sprint: bool,
     pub no_jump_delay: bool,
     pub paused: bool,
-    pub visual_status: bool,
+    pub hud: HudProtocol,
     pub modules: Option<u32>,
 }
 
@@ -95,7 +117,7 @@ fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> 
         {
             Features {
                 modules,
-                visual_status: version == "6",
+                hud: HudProtocol::for_version(version.parse().ok()?),
                 silent: true,
                 sprint: flags & 1 != 0,
                 no_jump_delay: flags & 2 != 0,
@@ -123,10 +145,11 @@ fn ready_status(text: &str, expected_pid: u32, now_ms: u64) -> bool {
 pub(crate) struct Report {
     pub detected: bool,
     pub ready: Option<Features>,
+    pub reason: Option<&'static str>,
 }
 
 impl Report {
-    fn parse(text: &str, pid: u32, now_ms: u64) -> Self {
+    pub(crate) fn parse(text: &str, pid: u32, now_ms: u64) -> Self {
         // Una pantalla de inicio del cliente conectado no equivale a un
         // cliente sin agente. Bloquear la entrada hasta que cargue el mundo.
         let detected = pid != 0
@@ -135,9 +158,30 @@ impl Report {
                     .and_then(|p| p.parse::<u32>().ok())
                     == Some(pid)
             });
+        let ready = capabilities(text, pid, now_ms);
+        let field = |name: &str| text.lines().find_map(|line| line.strip_prefix(name));
+        let reason = if !detected || ready.is_some() {
+            None
+        } else if !field("updated_ms=")
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|ms| {
+                ms <= now_ms.saturating_add(2000) && now_ms.saturating_sub(ms) <= MAX_AGE_MS
+            })
+        {
+            Some("stale")
+        } else {
+            Some(match field("state=") {
+                Some("waiting_world") => "join world",
+                Some("mapped" | "waiting_game") => "starting",
+                Some("stopped") => "stopped",
+                Some("error_mapping_or_schedule" | "error_tick") => "bridge error",
+                _ => "check bridge",
+            })
+        };
         Self {
             detected,
-            ready: capabilities(text, pid, now_ms),
+            ready,
+            reason,
         }
     }
 }
@@ -347,7 +391,7 @@ mod tests {
                 no_jump_delay: false,
                 paused: false,
                 modules: None,
-                visual_status: false,
+                hud: HudProtocol::Unsupported,
             })
         );
         let v4 = v3.replace("protocol=3", "protocol=4\nmodules=67108865");
@@ -365,10 +409,19 @@ mod tests {
         }
         let v5 = v4.replace("protocol=4", "protocol=5");
         let v6 = v5.replace("protocol=5", "protocol=6");
-        assert!(capabilities(&v6, 1234, 10001).unwrap().visual_status);
-        assert!(!capabilities(&v5, 1234, 10001).unwrap().visual_status);
+        assert_eq!(
+            capabilities(&v6, 1234, 10001).unwrap().hud,
+            HudProtocol::Detailed
+        );
+        assert_eq!(
+            capabilities(&v5, 1234, 10001).unwrap().hud,
+            HudProtocol::Basic
+        );
         assert!(capabilities(&v6.replace("modules=67108865\n", ""), 1234, 10001).is_none());
-        assert!(!capabilities(&v4, 1234, 10001).unwrap().visual_status);
+        assert_eq!(
+            capabilities(&v4, 1234, 10001).unwrap().hud,
+            HudProtocol::Unsupported
+        );
         assert!(capabilities(&v5.replace("modules=67108865\n", ""), 1234, 10001).is_none());
         let paused = v3.replace("state=ready", "state=paused");
         assert!(capabilities(&paused, 1234, 10001).unwrap().paused);

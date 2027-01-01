@@ -42,7 +42,7 @@ fn reiniciar_lunar_con_el_hud_abierto_desactiva_ambos_modulos() {
         no_jump_delay: true,
         paused: false,
         modules: None,
-        visual_status: false,
+        hud: HudProtocol::Unsupported,
     });
     app.actualizar_partida(123, features);
     let aim = indice_por_id("aim_assist").unwrap();
@@ -282,11 +282,67 @@ fn boton_importar_usa_el_perfil_elegido_y_el_overlay_es_arraylist() {
 }
 
 #[test]
+fn player_esp_muestra_interruptor_y_se_activa_con_ambos_puentes() {
+    let mut app = prueba("bridge-v5-v6");
+    let panel = layout_panel(854, 480);
+    let tab = Categoria::Visual;
+    app.st.pestana = tab;
+    let id = indice_por_id("player_esp").unwrap();
+    let marker = modules::extension("player_esp");
+    let mut comprobar = |version: u32,
+                         estado: &str,
+                         mask: u32,
+                         ahora: u64,
+                         esperado: Option<&str>| {
+        let text = format!("protocol={version}\nstate={estado}\nmovement=3\nmodules={mask}\npid=9660\nupdated_ms=10000\nworld_ticks=146\naim_applied=0\njump_applied=0\n");
+        let report = bridge::Report::parse(&text, 9660, ahora);
+        app.actualizar_partida(9660, report.ready);
+        modules::motivo_puente(report.reason);
+        app.st.config.modulos[id] = false;
+        let panel_mod = layout_modulos_pagina(&panel, tab, 0, None, &app.st.config, false);
+        let fila = panel_mod
+            .filas
+            .iter()
+            .find(|fila| fila.indice == id)
+            .unwrap();
+        let zona = grafico::caja_interruptor(fila.caja);
+        let (x, y) = ((zona.l + zona.r) / 2, (zona.t + zona.b) / 2);
+        let hit = panel::hit_test_menu(854, 480, tab, 0, None, &app.st.config, false, x, y);
+        if let Some(reason) = esperado {
+            assert_eq!(MODULOS[id].estado_puente(), reason);
+            assert_eq!(hit, Some(Hover::Modulo(id)));
+            assert!(!app.st.config.alternar_modulo(id));
+            assert_eq!(modules::activas(&app.st.config, false), 0);
+        } else {
+            assert_eq!(hit, Some(Hover::InterruptorModulo(id)));
+            assert!(clic_abajo(&mut app.st, 854, 480, x, y).guardar);
+            assert!(app.st.config.activo("player_esp"));
+            assert_eq!(modules::activas(&app.st.config, false), marker);
+            assert_eq!(modules::activas(&app.st.config, true), 0);
+            assert_eq!(modules::hud_basico(), version == 5);
+        }
+    };
+    let mask = 536641533;
+    for v in [5, 6] {
+        comprobar(v, "waiting_world", mask, 10050, Some("join world"));
+        comprobar(v, "ready", mask, 10100, None);
+        comprobar(v, "paused", mask, 10100, None);
+        comprobar(v, "ready", mask & !marker, 10100, Some("unavailable"));
+        comprobar(v, "error_tick", mask, 10100, Some("bridge error"));
+        comprobar(v, "stopped", mask, 10100, Some("stopped"));
+        comprobar(v, "ready", mask, 20001, Some("stale"));
+    }
+    comprobar(4, "ready", mask, 10100, Some("update"));
+    modules::actualizar_puente(None);
+    modules::motivo_puente(None);
+}
+
+#[test]
 fn permisos_de_extension_dependen_del_juego_y_la_pantalla() {
     let mut app = prueba("capabilities");
     let all = Some(bridge::Features {
         modules: Some(i32::MAX as u32),
-        visual_status: true,
+        hud: HudProtocol::Detailed,
         ..Default::default()
     });
     app.actualizar_partida(101, all);
@@ -344,7 +400,7 @@ fn las_69_filas_respetan_las_capacidades_de_la_partida() {
         no_jump_delay: true,
         paused: false,
         modules: Some((i32::MAX as u32) & !2),
-        visual_status: true,
+        hud: HudProtocol::Detailed,
     };
     let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
     let mut imgui = ImguiRenderer::new().unwrap();
@@ -418,7 +474,7 @@ fn clic_derecho_visual_permite_cambiar_y_guardar_cada_control() {
     let mut imgui = ImguiRenderer::new().unwrap();
     modules::actualizar_puente(Some(bridge::Features {
         modules: Some(i32::MAX as u32 & !2),
-        visual_status: true,
+        hud: HudProtocol::Detailed,
         silent: true,
         ..Default::default()
     }));
@@ -936,7 +992,7 @@ fn el_aro_se_mueve_al_arrastrar_cada_extremo_del_rango() {
     }
 }
 
-pub(crate) fn verificar_marcadores_reales(scene: visible::Screen) -> bool {
+pub(crate) fn verificar_marcadores_reales(scene: visible::Screen, legacy: bool) -> bool {
     let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
     let mut imgui = ImguiRenderer::new().unwrap();
     let mut app = prueba("ipc-live");
@@ -948,7 +1004,12 @@ pub(crate) fn verificar_marcadores_reales(scene: visible::Screen) -> bool {
     let result = render_gui(&app, &mut imgui);
     if let Some(dir) = std::env::var_os("MOO_GUI_PREVIEW").map(PathBuf::from) {
         fs::create_dir_all(&dir).unwrap();
-        guardar_bmp_gui(&dir.join("ipc-marker.bmp"), &result, 854, 480);
+        let file = if legacy {
+            "ipc-marker-v5.bmp"
+        } else {
+            "ipc-marker.bmp"
+        };
+        guardar_bmp_gui(&dir.join(file), &result, 854, 480);
     }
     let changed = |x: usize, y: usize| {
         let pixel = (y * 854 + x) * 4;
@@ -961,11 +1022,14 @@ pub(crate) fn verificar_marcadores_reales(scene: visible::Screen) -> bool {
             changed(401, y) && result[p + 1] > result[p + 2] && result[p + 1] > result[p]
         })
         .count();
-    (32..=35).contains(&verde)
-        && (212..269)
-            .filter(|&y| (402..411).any(|x| changed(x, y)))
-            .count()
-            > 25
+    (if legacy {
+        verde == 0
+    } else {
+        (32..=35).contains(&verde)
+    }) && (212..269)
+        .filter(|&y| (402..411).any(|x| changed(x, y)))
+        .count()
+        > 25
 }
 
 #[test]

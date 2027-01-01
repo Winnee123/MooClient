@@ -8,6 +8,9 @@ Usa el perfil 1.8.9 estándar sin Forge. Pulsa el interruptor para activar una f
 | --- | --- |
 | Interruptor | El módulo está conectado. Al encenderlo se aplican las condiciones indicadas abajo. |
 | `bridge off` | Falta un estado reciente del agente para el proceso del juego. Espera a entrar en el mundo. |
+| `starting` o `join world` | El agente está arrancando o espera que entres en un mundo. |
+| `stale` o `stopped` | El agente dejó de actualizar el estado o se cerró. |
+| `bridge error` o `check bridge` | El agente comunicó un fallo o el HUD no puede interpretar su estado. Si persiste, cierra el juego, sal de Lunar desde la bandeja y pulsa **Reintentar** en MooClient. |
 | `update` | El juego tiene un agente anterior. Cierra Lunar y su launcher desde la bandeja y arranca el EXE actualizado. |
 | `local only` | Requiere una partida individual compatible sin LAN. |
 | `unavailable` | Esta versión del juego no ofrece los controles que requiere la función. |
@@ -52,6 +55,8 @@ Usa el perfil 1.8.9 estándar sin Forge. Pulsa el interruptor para activar una f
 | No Use Delay | Reduce la espera para repetir el uso de comida o bebida. Mantiene la duración de consumo del juego. |
 
 ## Vista y HUD
+
+**Activo · básico v5** permite usar Player ESP cuando la partida lo admite. El protocolo 6 añade información a los marcadores. Consulta los [ajustes de Visuals](VISUALS.md).
 
 Abre el menú con **Shift derecho** y haz **clic derecho sobre el nombre o el interruptor**. El interruptor activa el módulo y los ajustes se pueden editar aunque esté apagado. Los cambios se guardan al soltar el deslizador o al elegir una opción. La vista previa de las ventanas amplias usa datos de ejemplo. Cierra el menú para ver los marcadores reales en primera persona.
 

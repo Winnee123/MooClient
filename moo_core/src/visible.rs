@@ -22,27 +22,58 @@ use windows_sys::Win32::{
 };
 
 const LIMIT: usize = 16_384;
-const WORDS: usize = LIMIT / 4 + 2;
+const LEGACY_LIMIT: usize = 4_096;
+const HEADER_WORDS: usize = 2;
 pub(crate) const VISUALS: u32 = 0x1ff << 20;
 const MAX_ROWS: usize = 50; // 48 markers, one notice and one status
 const MAX_AGE: Duration = Duration::from_millis(300);
 const INK: u32 = rgb(12, 13, 19);
-struct View(
-    MEMORY_MAPPED_VIEW_ADDRESS,
-    windows_sys::Win32::Foundation::HANDLE,
-);
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    V4,
+    #[default]
+    V5,
+}
+
+impl Page {
+    fn capacity(self) -> usize {
+        match self {
+            Self::V4 => LEGACY_LIMIT,
+            Self::V5 => LIMIT,
+        }
+    }
+
+    fn words(self) -> usize {
+        HEADER_WORDS + self.capacity() / 4
+    }
+
+    fn name(self, pid: u32) -> Vec<u16> {
+        let prefix = match self {
+            Self::V4 => r"Local\MooClient.Hud.v4",
+            Self::V5 => r"Local\MooClient.Hud.v5",
+        };
+        a_utf16(&format!("{prefix}.{pid}"))
+    }
+}
+
+struct View {
+    mapping: MEMORY_MAPPED_VIEW_ADDRESS,
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    page: Page,
+    writable: bool,
+}
 impl Drop for View {
     fn drop(&mut self) {
         unsafe {
-            UnmapViewOfFile(self.0);
-            CloseHandle(self.1);
+            UnmapViewOfFile(self.mapping);
+            CloseHandle(self.handle);
         }
     }
 }
 impl View {
-    fn new(pid: u32, writer: bool) -> Option<Self> {
-        let name = a_utf16(&format!(r"Local\MooClient.Hud.v5.{pid}"));
-        let size = WORDS * 4;
+    fn new(pid: u32, page: Page, writer: bool) -> Option<Self> {
+        let name = page.name(pid);
+        let size = page.words() * 4;
         unsafe {
             let (handle, access) = if writer {
                 (
@@ -71,18 +102,27 @@ impl View {
                 return None;
             }
             // Keep the section named so a HUD opened later can find it.
-            Some(Self(view, handle))
+            Some(Self {
+                mapping: view,
+                handle,
+                page,
+                writable: writer,
+            })
         }
     }
-    fn data(&self) -> &[AtomicU32; WORDS] {
-        // MapViewOfFile guarantees page alignment and the exact minimum size.
-        unsafe { &*self.0.Value.cast::<[AtomicU32; WORDS]>() }
+    fn data(&self) -> &[AtomicU32] {
+        // Match the exact byte count passed to MapViewOfFile. A v4 mapping
+        // must never be cast to a 16 KiB array, even for its two header words.
+        unsafe { std::slice::from_raw_parts(self.mapping.Value.cast(), self.page.words()) }
     }
-    fn write(&self, bytes: &[u8]) {
+    fn write(&self, bytes: &[u8]) -> bool {
+        if !self.writable || bytes.len() > self.page.capacity() {
+            return false;
+        }
         let d = self.data();
         let seq = d[0].load(Relaxed) | 1;
         d[0].swap(seq, AcqRel);
-        let old_len = (d[1].load(Relaxed) as usize).min(LIMIT);
+        let old_len = (d[1].load(Relaxed) as usize).min(self.page.capacity());
         d[1].store(bytes.len() as u32, Relaxed);
         // Clear any remaining labels when the new frame has fewer records.
         if bytes.len() < old_len {
@@ -96,6 +136,7 @@ impl View {
             dst.store(u32::from_le_bytes(buf), Relaxed);
         }
         d[0].store(seq.wrapping_add(1), Release);
+        true
     }
     fn read(&self, last: u32) -> Option<(u32, String)> {
         let d = self.data();
@@ -104,7 +145,7 @@ impl View {
             return None;
         }
         let n = d[1].load(Relaxed) as usize;
-        if n > LIMIT {
+        if n > self.page.capacity() {
             return None;
         }
         let mut bytes = Vec::with_capacity(n + 3);
@@ -129,13 +170,12 @@ pub fn publish(bytes: &[u8]) -> bool {
     WRITER.with(|slot| {
         let mut view = slot.borrow_mut();
         if view.is_none() {
-            *view = View::new(std::process::id(), true);
+            *view = View::new(std::process::id(), Page::V5, true);
         }
         let Some(v) = view.as_ref() else {
             return false;
         };
-        v.write(bytes);
-        true
+        v.write(bytes)
     })
 }
 
@@ -143,6 +183,7 @@ pub fn publish(bytes: &[u8]) -> bool {
 pub(crate) struct Screen {
     view: Option<View>,
     pid: u32,
+    page: Page,
     last: u32,
     mask: u32,
     frame: String,
@@ -150,12 +191,27 @@ pub(crate) struct Screen {
     retry: Option<Instant>,
 }
 impl Screen {
+    #[cfg(test)]
     pub fn update(&mut self, pid: u32, permissions: u32, now: Instant) -> bool {
+        self.update_for_protocol(pid, permissions, now, false)
+    }
+
+    /// Only the validated bridge report chooses the mapping. Never probe
+    /// another version if this PID has no current frame on the selected page.
+    pub(crate) fn update_for_protocol(
+        &mut self,
+        pid: u32,
+        permissions: u32,
+        now: Instant,
+        legacy: bool,
+    ) -> bool {
+        let page = if legacy { Page::V4 } else { Page::V5 };
         let mask = permissions & (VISUALS | modules::extension("friends"));
-        let changed = pid != self.pid || mask != self.mask;
+        let changed = pid != self.pid || mask != self.mask || page != self.page;
         if changed {
             *self = Self {
                 pid,
+                page,
                 mask,
                 ..Default::default()
             };
@@ -164,7 +220,7 @@ impl Screen {
             return changed;
         }
         if self.view.is_none() && self.retry.map_or(true, |retry| now >= retry) {
-            self.view = View::new(pid, false);
+            self.view = View::new(pid, page, false);
             self.retry = Some(now + Duration::from_millis(100));
         }
         if let Some((seq, text)) = self.view.as_ref().and_then(|view| view.read(self.last)) {
@@ -1357,6 +1413,70 @@ mod ipc_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapping_selection_is_explicit_and_resets_the_sequence_and_retry() {
+        // Use a synthetic identifier separate from the publisher test in this process.
+        let pid = std::process::id() | (1 << 31);
+        let mut screen = Screen::default();
+        let old = View::new(pid, Page::V4, true).unwrap();
+        let legacy = format!(
+            "{}\nstatus,0,0,0,0,ok\nplayer,5000,5000,400,800,Legacy,28\n",
+            crate::bridge::epoch_ms()
+        );
+        assert!(old.write(legacy.as_bytes()));
+        let now = Instant::now();
+        assert!(screen.update_for_protocol(pid, VISUALS, now, false));
+        assert!(screen.view.is_none() && screen.frame.is_empty());
+        assert!(screen.update_for_protocol(pid, VISUALS, now, true));
+        assert!(screen.frame.contains("Legacy"));
+        assert_eq!(screen.status(), Some("ok"));
+        let previous_seq = screen.last;
+        assert!(screen.update_for_protocol(pid, VISUALS, now, false));
+        assert!(screen.received.is_none() && screen.frame.is_empty());
+        assert_eq!(screen.last, 0);
+        assert_eq!(screen.status(), None);
+
+        let current = View::new(pid, Page::V5, true).unwrap();
+        let frame = format!(
+            "{}\nstatus,0,0,0,0,ok\nitem,4000,3000,400,400,Apple,25,260|2\n",
+            crate::bridge::epoch_ms()
+        );
+        assert!(current.write(frame.as_bytes()));
+        assert!(!screen.update_for_protocol(pid, VISUALS, now, false));
+        let later = now + Duration::from_millis(110);
+        assert!(screen.update_for_protocol(pid, VISUALS, later, false));
+        assert!(screen.frame.contains("Apple") && !screen.frame.contains("Legacy"));
+        assert_eq!(screen.last, previous_seq);
+        assert!(screen.update_for_protocol(pid, VISUALS, later, true));
+        assert!(screen.frame.contains("Legacy") && !screen.frame.contains("Apple"));
+        assert!(screen.update_for_protocol(pid, VISUALS, later + Duration::from_millis(310), true));
+        assert!(screen.frame.is_empty() && screen.status().is_none());
+        assert!(screen.update_for_protocol(pid, 0, later, true));
+        assert!(screen.view.is_none());
+        drop(old);
+        assert!(screen.update_for_protocol(pid, VISUALS, later, true));
+        assert!(screen.view.is_none() && screen.frame.is_empty());
+    }
+
+    #[test]
+    fn each_mapping_validates_its_own_capacity_before_reading() {
+        let pid = std::process::id() | (1 << 30);
+        for (page, limit) in [(Page::V4, 4096usize), (Page::V5, 16384usize)] {
+            let writer = View::new(pid, page, true).unwrap();
+            let reader = View::new(pid, page, false).unwrap();
+            assert_eq!(std::mem::size_of_val(reader.data()), limit + 8);
+            assert!(!reader.write(b"read only"));
+            assert!(!writer.write(&vec![b'x'; limit + 1]));
+            assert!(writer.write(&vec![b'a'; limit]));
+            assert_eq!(reader.read(0).unwrap().1.len(), limit);
+            writer.data()[1].store((limit + 1) as u32, Relaxed);
+            assert!(reader.read(0).is_none());
+            assert!(writer.write(b"compact"));
+            assert_eq!(reader.read(0).unwrap().1, "compact");
+        }
+    }
+
     #[test]
     fn shared_frames_expire_and_follow_the_active_game() {
         let pid = std::process::id();
@@ -1763,6 +1883,38 @@ mod tests {
                     "empty preview for {id}"
                 );
             }
+            // Agent protocol 5 (HUD v4) publishes six- or seven-field samples.
+            // Repainting a row with an unrelated permission must produce no pixels.
+            for (id, row) in [
+                ("player_esp", "player,5000,5000,1000,3000,Alex,25"),
+                ("pointers", "player,5000,5000,1000,3000,,25"),
+                ("name_tags", "player,5000,5000,1000,3000,Alex"),
+                ("item_esp", "item,5000,5000,1000,3000,Apple,25"),
+                ("block_esp", "block,5000,5000,1000,3000,Stone  2.5 m"),
+                ("chest_esp", "chest,5000,5000,1000,3000,Chest,25"),
+                ("indicators", "projectile,5000,5000,200,200,Incoming,25"),
+                ("trajectories", "point,5000,5000,0,0,0"),
+                ("ping_fix", "ping,0,0,0,0,52"),
+            ] {
+                let mut legacy = Screen::sample(row);
+                legacy.page = Page::V4;
+                for authorized in [false, true] {
+                    legacy.mask = modules::extension(if authorized { id } else { "friends" });
+                    std::ptr::write_bytes(data.cast::<u32>(), 0, count);
+                    legacy.draw(dc, w, h, &palette, &cfg);
+                    GdiFlush();
+                    let pixels = std::slice::from_raw_parts(data.cast::<u32>(), count);
+                    assert_eq!(pixels.iter().any(|&px| px != 0), authorized, "{id}");
+                }
+            }
+            let mut hidden = Screen::sample("player,5000,5000,1000,3000,,25");
+            hidden.mask = modules::extension("name_tags");
+            std::ptr::write_bytes(data.cast::<u32>(), 0, count);
+            hidden.draw(dc, w, h, &palette, &cfg);
+            GdiFlush();
+            assert!(std::slice::from_raw_parts(data.cast::<u32>(), count)
+                .iter()
+                .all(|&px| px == 0));
             SelectObject(dc, old);
             DeleteObject(image);
             DeleteDC(dc);

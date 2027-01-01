@@ -2,6 +2,7 @@
 pub mod aim_assist;
 mod auto_clicker;
 mod bridge;
+pub use bridge::{HudProtocol, BRIDGE_PROTOCOL};
 pub mod config;
 mod cow;
 mod diagnostico_auto_clicker;
@@ -375,6 +376,7 @@ impl App {
         self.scene = visible::Screen::default();
         self.salud_visual = visuales::Monitor::default();
         modules::actualizar_puente(None);
+        modules::motivo_puente(None);
         if soltar(&mut self.st) {
             self.guardar();
         }
@@ -493,6 +495,7 @@ impl App {
         let informe = bridge::report(pid);
         let puente = informe.ready;
         let mut pintar = self.actualizar_partida(pid, puente);
+        pintar |= modules::motivo_puente(informe.reason);
         self.conoce_estado_juego |= informe.detected;
         if self.aviso.as_ref().is_some_and(|a| ahora >= a.1) {
             self.aviso = None;
@@ -529,7 +532,8 @@ impl App {
         } else {
             0
         };
-        pintar |= self.scene.update(pid, permisos, ahora);
+        let legacy = puente.is_some_and(|f| f.hud == HudProtocol::Basic);
+        pintar |= self.scene.update_for_protocol(pid, permisos, ahora, legacy);
         if let Some(mensaje) = self
             .salud_visual
             .comprobar(ahora, permisos, self.scene.status())

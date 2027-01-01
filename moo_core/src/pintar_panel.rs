@@ -1102,6 +1102,21 @@ unsafe fn vista_previa_visual(
     let c = Caja::nueva(r.l + 2, r.t + 68, r.r - 2, (r.b - 60).min(r.t + 266));
     let visual = crate::grafico::tema(cfg.acento);
     let ajuste = matches!(id, "fullbright" | "anti_debuff");
+    let basico = m.requiere_puente() && crate::modules::hud_basico();
+    let detalle = if m.requiere_puente() && !m.disponible() {
+        match m.estado_puente() {
+            "join world" => "bridge connected. join a world to enable this module.",
+            "starting" => "the game is still loading. waiting for a world.",
+            "unavailable" => "the game did not report support for this module.",
+            "stale" => "the game stopped responding. waiting for a fresh update.",
+            "bridge error" => "the game bridge reported an error. restart Lunar from MooClient.",
+            _ => "close Lunar and its launcher, then select MooClient before starting the game.",
+        }
+    } else if basico {
+        "basic bridge v5. restart Lunar from MooClient for all v6 settings."
+    } else {
+        m.descripcion
+    };
     escribir(
         hdc,
         if ajuste { "intensity" } else { "preview" },
@@ -1159,7 +1174,7 @@ unsafe fn vista_previa_visual(
     SetTextColor(hdc, tema.texto_dim);
     DrawTextW(
         hdc,
-        crate::grafico::a_utf16(m.descripcion).as_ptr(),
+        crate::grafico::a_utf16(detalle).as_ptr(),
         -1,
         &mut rect,
         DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,

@@ -116,8 +116,20 @@ final class LocalModules {
     }
 
     void release(long context) {
-        level = null;
-        privateWorld = false;
+        pause(context, null, null);
+    }
+
+    void pause(long context, Object game, Object world) {
+        if (world == null || world != level) {
+            level = null;
+            privateWorld = false;
+            rules.release();
+        } else {
+            // Revoke the old inputs without losing the current world's friend
+            // list or advertising permissions carried over from another world.
+            rules.tick(world, null, null, null, 0);
+            privateWorld = inventory.privateWorld(game);
+        }
         notice = "";
         consumables.release();
         visuals.release();
@@ -126,7 +138,6 @@ final class LocalModules {
         walk.release();
         inventory.release();
         chest.release();
-        rules.release();
         publish(context, "");
     }
 }

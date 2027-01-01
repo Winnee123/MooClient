@@ -1,6 +1,7 @@
 //! Agent artifact and heartbeat handling for the independent Lunar bridge.
 //! Installing the agent in a Lunar profile is deliberately a separate step.
 
+use moo_core::{HudProtocol, BRIDGE_PROTOCOL};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -16,7 +17,6 @@ const AGENT_JAR: &[u8] = &[];
 
 const MAX_STATUS_BYTES: u64 = 4096;
 const HEARTBEAT_MAX_AGE_MS: u64 = 10_000;
-const BRIDGE_PROTOCOL: u32 = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BridgeState {
@@ -113,7 +113,7 @@ impl BridgeStatus {
         })
     }
 
-    fn fresh_for_game(self, now_ms: u64, game_pids: &[u32]) -> bool {
+    pub fn fresh_for_game(self, now_ms: u64, game_pids: &[u32]) -> bool {
         self.pid != 0
             && game_pids.contains(&self.pid)
             && self.updated_ms <= now_ms.saturating_add(2_000)
@@ -121,11 +121,14 @@ impl BridgeStatus {
     }
 
     pub fn outdated(self, now_ms: u64, game_pids: &[u32]) -> bool {
-        self.protocol < BRIDGE_PROTOCOL && self.fresh_for_game(now_ms, game_pids)
+        self.protocol < BRIDGE_PROTOCOL
+            && HudProtocol::for_version(self.protocol) == HudProtocol::Unsupported
+            && self.state != BridgeState::Stopped
+            && self.fresh_for_game(now_ms, game_pids)
     }
 
     pub fn ready_since(self, selected_ms: u64, now_ms: u64, game_pids: &[u32]) -> bool {
-        self.protocol == BRIDGE_PROTOCOL
+        HudProtocol::for_version(self.protocol) != HudProtocol::Unsupported
             && matches!(self.state, BridgeState::Ready | BridgeState::Paused)
             && self.world_ticks > 0
             && self.updated_ms >= selected_ms
@@ -233,6 +236,25 @@ mod tests {
         assert!(BridgeStatus::parse(&format!("{text}state=ready\n")).is_none());
     }
 
+    #[test]
+    fn version_five_stays_connected_only_for_a_live_matching_world() {
+        let text = format!("protocol=5\nmovement=3\nmodules=536641533\n{LEGACY}");
+        let status = BridgeStatus::parse(&text).unwrap();
+        assert!(!status.outdated(1005, &[42]));
+        assert!(status.ready_since(900, 1005, &[42]));
+        assert!(!status.ready_since(900, 1005, &[43]));
+        assert!(!status.ready_since(900, 11001, &[42]));
+        for state in [
+            "stopped",
+            "waiting_world",
+            "mapped",
+            "error_tick",
+            "error_mapping_or_schedule",
+        ] {
+            let status = BridgeStatus::parse(&text.replace("ready", state)).unwrap();
+            assert!(!status.ready_since(900, 1005, &[42]), "{state}");
+        }
+    }
     #[test]
     fn old_agent_needs_restart_only_for_a_fresh_matching_game() {
         let waiting = LEGACY

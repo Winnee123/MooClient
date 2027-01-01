@@ -965,7 +965,7 @@ mod tests {
                 no_jump_delay: true,
                 paused: false,
                 modules: None,
-                visual_status: false,
+                hud: crate::HudProtocol::Unsupported,
             }
         )));
         assert!(clic_abajo(&mut st, w, h, x, y).guardar);

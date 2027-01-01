@@ -73,6 +73,7 @@ pub enum Accion {
     Cancelar,
     Idioma,
     CerrarNotificacion,
+    ReintentarPerfil,
     ElegirModulo(crate::carga_dll::Modulo),
     CerrarSesion,
 }
@@ -86,6 +87,11 @@ pub enum EstadoCliente {
     Cargando(crate::carga_dll::Modulo),
     Cargado(crate::carga_dll::Modulo),
     ActualizarPuente,
+    ReintentarPerfil,
+    PuenteBasico,
+    EntrarMundo,
+    ErrorPuente,
+    SinPuente,
 }
 
 #[derive(Clone)]
@@ -486,7 +492,14 @@ pub fn show(
                                 pt(y + alto_opcion / 2.),
                                 vec2(ancho, alto_opcion),
                             );
-                            let b = control(ui, ui.id().with(("opcion", vista, i)), rect, nombre);
+                            let retry = estado_cliente == EstadoCliente::ReintentarPerfil
+                                && modulo == crate::carga_dll::Modulo::MooClient;
+                            let mut main_rect = rect;
+                            if retry {
+                                main_rect.max.x -= 106.;
+                            }
+                            let b =
+                                control(ui, ui.id().with(("opcion", vista, i)), main_rect, nombre);
                             let activo = b.hovered() || b.has_focus();
                             let f = if movimiento {
                                 ctx.animate_bool_with_time(b.id, activo, 0.16)
@@ -527,6 +540,70 @@ pub fn show(
                             );
                             let (etiqueta_estado, color_estado, fuente_estado) =
                                 match estado_cliente {
+                                    EstadoCliente::ReintentarPerfil if retry => {
+                                        let retry_rect = Rect::from_min_max(
+                                            pos2(main_rect.right(), rect.top()),
+                                            rect.right_bottom(),
+                                        )
+                                        .shrink(5.);
+                                        let label = t("Reintentar", "Retry");
+                                        let action = control(
+                                            ui,
+                                            ui.id().with("retry-profile"),
+                                            retry_rect,
+                                            label,
+                                        );
+                                        let focused = action.hovered() || action.has_focus();
+                                        p.rect_filled(
+                                            retry_rect,
+                                            7.,
+                                            if focused { gray(84) } else { gray(45) },
+                                        );
+                                        if action.clicked() {
+                                            salida = Accion::ReintentarPerfil;
+                                        }
+                                        (
+                                            label,
+                                            Color32::from_rgb(248, 198, 119),
+                                            FontId::proportional(12.),
+                                        )
+                                    }
+                                    EstadoCliente::PuenteBasico
+                                        if modulo == crate::carga_dll::Modulo::MooClient =>
+                                    {
+                                        (
+                                            t("Activo · básico v5", "Active · basic v5"),
+                                            Color32::from_rgb(132, 224, 160),
+                                            FontId::proportional(12.),
+                                        )
+                                    }
+                                    EstadoCliente::EntrarMundo
+                                        if modulo == crate::carga_dll::Modulo::MooClient =>
+                                    {
+                                        (
+                                            t("Entra a un mundo", "Join a world"),
+                                            gray(215),
+                                            FontId::proportional(12.),
+                                        )
+                                    }
+                                    EstadoCliente::ErrorPuente
+                                        if modulo == crate::carga_dll::Modulo::MooClient =>
+                                    {
+                                        (
+                                            t("Error del puente", "Bridge error"),
+                                            Color32::from_rgb(255, 155, 140),
+                                            FontId::proportional(12.),
+                                        )
+                                    }
+                                    EstadoCliente::SinPuente
+                                        if modulo == crate::carga_dll::Modulo::MooClient =>
+                                    {
+                                        (
+                                            t("Sin conexión", "Disconnected"),
+                                            Color32::from_rgb(248, 198, 119),
+                                            FontId::proportional(12.),
+                                        )
+                                    }
                                     EstadoCliente::ActualizarPuente
                                         if modulo == crate::carga_dll::Modulo::MooClient =>
                                     {
@@ -560,8 +637,12 @@ pub fn show(
                                     ),
                                 };
                             p.text(
-                                pos2(rect.right() - 16., y_titulo),
-                                Align2::RIGHT_CENTER,
+                                pos2(rect.right() - if retry { 53. } else { 16. }, y_titulo),
+                                if retry {
+                                    Align2::CENTER_CENTER
+                                } else {
+                                    Align2::RIGHT_CENTER
+                                },
                                 etiqueta_estado,
                                 fuente_estado,
                                 color_estado,
@@ -906,6 +987,62 @@ mod tests {
         };
         assert!(!texto_de(&expirada).contains("NO debería verse"));
     }
+    #[test]
+    fn reintentar_y_apagar_son_controles_separados() {
+        let ctx = Context::default();
+        crate::estilo::instalar(&ctx);
+        let frame = |events| {
+            let mut accion = Accion::Nada;
+            let salida = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420., 580.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    accion = show(
+                        ctx,
+                        Vista::Miembro,
+                        None,
+                        Some("test"),
+                        Idioma::Es,
+                        false,
+                        None,
+                        EstadoCliente::ReintentarPerfil,
+                    );
+                },
+            );
+            (salida, accion)
+        };
+        let (salida, _) = frame(vec![]);
+        for (texto, esperado) in [
+            (
+                "MooClient",
+                Accion::ElegirModulo(crate::carga_dll::Modulo::MooClient),
+            ),
+            ("Reintentar", Accion::ReintentarPerfil),
+        ] {
+            let pos = salida
+                .shapes
+                .iter()
+                .find_map(|forma| match &forma.shape {
+                    Shape::Text(t) if t.galley.job.text == texto => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), button(true)]);
+            assert_eq!(frame(vec![button(false)]).1, esperado);
+        }
+    }
+
     #[test]
     fn discord_click_fires_once() {
         let ctx = Context::default();

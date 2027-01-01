@@ -27,6 +27,7 @@ import moo.MooNative;
 public final class GameBridge {
     private static final AtomicBoolean STARTED = new AtomicBoolean();
     private static final long START_NANOS = System.nanoTime();
+    private static final long MAX_TASK_AGE_MS = 100;
     private static final double[] EMPTY_PLAYER = new double[6];
     private static final long[] EMPTY_IDS = new long[0];
     private static final double[] EMPTY_TARGETS = new double[0];
@@ -119,7 +120,11 @@ public final class GameBridge {
             }
             // Allow normal client startup to initialize Minecraft before the
             // first reflective singleton call from our scheduler thread.
-            if (current == null || System.nanoTime() - mappedAtNanos < 1_000_000_000L
+            if (current == null) {
+                publish("waiting_game");
+                return;
+            }
+            if (System.nanoTime() - mappedAtNanos < 1_000_000_000L
                     || !queued.compareAndSet(false, true)) return;
             // Disk access stays on the scheduler. Never queue a backlog of
             // rotations while a slow frame is blocking the game thread.
@@ -132,14 +137,14 @@ public final class GameBridge {
             Object minecraft = game.singleton.invoke(null);
             if (minecraft == null) {
                 queued.set(false);
+                publish("mapped");
                 return;
             }
             game.enqueue.invoke(minecraft, new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        // A task that sat through a freeze must recheck the HUD.
-                        if (elapsedMs() - now <= 100) tick(game, config);
+                        tick(game, config, now);
                     } finally {
                         queued.set(false);
                     }
@@ -151,10 +156,14 @@ public final class GameBridge {
         }
     }
 
-    private synchronized void tick(Bindings game, AgentSettings config) {
+    private synchronized void tick(Bindings game, AgentSettings config, long scheduledMs) {
         if (!active) return;
         try {
             long nowMs = elapsedMs();
+            if (nowMs - scheduledMs > MAX_TASK_AGE_MS) {
+                pauseDelayedTask(game, nowMs);
+                return;
+            }
             boolean worldStep = !tracking || nowMs >= nextWorldMs;
             if (!config.sameAimConfiguration(configuredAim)) {
                 int[] aim = config.aim;
@@ -171,7 +180,7 @@ public final class GameBridge {
                 tracking = false;
                 game.movement.release();
                 game.locals.release(context);
-                resetWithoutWorld(nowMs, config);
+                cancelPending(nowMs, 0, config.jumpDelayMs, config.jumpMaxWaitMs);
                 publish("waiting_world");
                 return;
             }
@@ -275,11 +284,25 @@ public final class GameBridge {
         return wrapped;
     }
 
-    private void resetWithoutWorld(long nowMs, AgentSettings config) {
+    /** Delayed game-thread work may revoke controls and report state, never replay a command. */
+    private void pauseDelayedTask(Bindings game, long nowMs) throws ReflectiveOperationException {
+        tracking = false;
+        game.movement.release();
+        Object minecraft = game.singleton.invoke(null);
+        Object player = minecraft == null ? null : game.player.get(minecraft);
+        Object world = player == null ? null : game.world.get(minecraft);
+        game.locals.pause(context, minecraft, world);
+        boolean inWorld = world != null;
+        // Observe a hit with input disabled so the next fresh task cannot replay it.
+        int hurt = inWorld ? game.hurtTime.getInt(player) : 0;
+        cancelPending(nowMs, hurt, 0, 0);
+        publish(inWorld ? "paused" : "waiting_world");
+    }
+
+    private void cancelPending(long nowMs, int hurt, int delayMs, int maxWaitMs) {
         int aim = MooNative.aimTick(context, nowMs, 0, EMPTY_PLAYER,
                 EMPTY_IDS, EMPTY_TARGETS, EMPTY_FLAGS, output);
-        int jump = MooNative.jumpTick(context, nowMs, 0, 0,
-                config.jumpDelayMs, config.jumpMaxWaitMs, 0, 0, 0);
+        int jump = MooNative.jumpTick(context, nowMs, 0, hurt, delayMs, maxWaitMs, 0, 0, 0);
         if (aim < 0 || jump < 0) throw new IllegalStateException("Native reset failed");
     }
 
@@ -327,10 +350,13 @@ public final class GameBridge {
     }
 
     private synchronized void publish(String state) {
+        if (!active && !state.equals("stopped") && !state.startsWith("error_")) return;
         long now = System.currentTimeMillis();
         Bindings game = bindings;
         int modules = game == null ? 0 : game.locals.available();
-        if (state.equals(publishedState) && publishedModules == modules && now - lastPublishMs < 5000) return;
+        long interval = "ready".equals(state) ? 5000 : 1000;
+        if (state.equals(publishedState) && publishedModules == modules
+                && now >= lastPublishMs && now - lastPublishMs < interval) return;
         try {
             Files.createDirectories(statusPath.getParent());
             Path part = statusPath.resolveSibling("bridge.status.tmp");

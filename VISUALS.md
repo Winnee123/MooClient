@@ -1,6 +1,6 @@
 # Visuals en MooClient para Lunar 1.8.9
 
-Con el juego y el launcher de Lunar cerrados, abre el EXE actualizado y selecciona MooClient. El ejecutable contiene el agente. Si ves **update**, la partida sigue usando una versión anterior. Se necesita el protocolo 6 para los marcadores de esta versión.
+Con el juego y el launcher de Lunar cerrados, abre el EXE actualizado y selecciona MooClient. El ejecutable contiene el agente. Si ves **Activo · básico v5**, puedes usar Player ESP y los marcadores que admita esa partida. El protocolo 6 añade datos como salud, equipo y tipos de objetos. Para actualizar, cierra el juego, sal de Lunar desde la bandeja y pulsa **Reintentar** en MooClient.
 
 ## Dónde están los ajustes
 
