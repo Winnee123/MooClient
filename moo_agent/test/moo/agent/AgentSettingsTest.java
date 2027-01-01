@@ -40,23 +40,50 @@ public final class AgentSettingsTest {
         check(rejected, "non-object config must be rejected");
 
         String originalOverride = System.getProperty("mooclient.config");
+        String originalSessionOverride = System.getProperty("mooclient.session");
         Path isolatedConfig = Files.createTempFile("moo-agent-settings-", ".json");
+        Path isolatedSession = Files.createTempFile("moo-agent-session-", ".status");
         try {
             Files.write(isolatedConfig, "{\"mod_aim_assist\":true}"
                     .getBytes(StandardCharsets.UTF_8));
             System.setProperty("mooclient.config", isolatedConfig.toString());
+            System.setProperty("mooclient.session", isolatedSession.toString());
+            Files.write(isolatedSession, ("active=1\npid=42\nupdated_ms="
+                    + System.currentTimeMillis() + "\n").getBytes(StandardCharsets.UTF_8));
             AgentSettings.Watcher watcher = AgentSettings.Watcher.local();
             check(watcher.refresh(0).aimEnabled, "config override must be read");
             Files.write(isolatedConfig, "{\"mod_aim_assist\":false}"
                     .getBytes(StandardCharsets.UTF_8));
             check(!watcher.refresh(100).aimEnabled, "config override must reload");
+            Files.write(isolatedConfig, "{\"mod_aim_assist\":true,\"mod_jump_reset\":true}"
+                    .getBytes(StandardCharsets.UTF_8));
+            Files.write(isolatedSession, "active=0\npid=42\nupdated_ms=100\n"
+                    .getBytes(StandardCharsets.UTF_8));
+            AgentSettings inactive = watcher.refresh(200);
+            check(!inactive.aimEnabled && !inactive.jumpEnabled,
+                    "modules must stop when MooClient is not selected");
+            check(AgentSettings.Watcher.validSession(
+                    "active=1\npid=42\nupdated_ms=9999\n", 10000),
+                    "fresh selected session must be valid");
+            check(!AgentSettings.Watcher.validSession(
+                    "active=1\npid=42\nupdated_ms=7000\n", 10000),
+                    "stale session must expire");
+            check(!AgentSettings.Watcher.validSession(
+                    "active=1\npid=42\npid=43\nupdated_ms=9999\n", 10000),
+                    "duplicate session fields must be rejected");
         } finally {
             if (originalOverride == null) {
                 System.clearProperty("mooclient.config");
             } else {
                 System.setProperty("mooclient.config", originalOverride);
             }
+            if (originalSessionOverride == null) {
+                System.clearProperty("mooclient.session");
+            } else {
+                System.setProperty("mooclient.session", originalSessionOverride);
+            }
             Files.deleteIfExists(isolatedConfig);
+            Files.deleteIfExists(isolatedSession);
         }
         System.out.println("Agent settings test passed");
     }

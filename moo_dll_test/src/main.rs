@@ -22,6 +22,7 @@ mod login;
 mod lunar_agent;
 mod minecraft;
 mod profile_setup;
+mod session_lease;
 #[cfg(test)]
 mod pruebas_vista;
 mod sesion;
@@ -56,6 +57,7 @@ struct Moo {
     movimiento: bool,
     prueba_dll: carga_dll::Prueba,
     hud: Option<moo_core::Control>,
+    session_lease: Option<session_lease::SessionLease>,
     moo_selected_ms: Option<u64>,
     minecraft: minecraft::Apertura,
     notificacion: Option<login::Notificacion>,
@@ -208,6 +210,7 @@ impl Moo {
             return;
         }
         self.prueba_dll.detener();
+        self.session_lease = None;
         self.hud = None;
         self.moo_selected_ms = None;
         self.miembro = false;
@@ -264,6 +267,7 @@ impl Moo {
                     login::EstadoCliente::Cargando(carga_dll::Modulo::MooClient)
                         | login::EstadoCliente::Cargado(carga_dll::Modulo::MooClient)
                 ) {
+                    self.session_lease = None;
                     self.hud = None;
                     self.moo_selected_ms = None;
                     self.estado_cliente = login::EstadoCliente::Elegir;
@@ -273,13 +277,22 @@ impl Moo {
                         login::EstadoCliente::Cargando(carga_dll::Modulo::MooClient);
                     if !cfg!(test) {
                         match self.iniciar_moo() {
-                            Ok(control) => self.hud = Some(control),
+                            Ok(control) => match session_lease::SessionLease::start() {
+                                Ok(lease) => {
+                                    self.hud = Some(control);
+                                    self.session_lease = Some(lease);
+                                }
+                                Err(error) => self.error_hud(format!(
+                                    "No se pudo activar la sesión de MooClient: {error}"
+                                )),
+                            },
                             Err(error) => self.error_hud(error),
                         }
                     }
                 }
             }
             Accion::ElegirModulo(modulo) if estado == Vista::Miembro && self.miembro => {
+                self.session_lease = None;
                 self.hud = None;
                 self.moo_selected_ms = None;
                 self.estado_cliente = login::EstadoCliente::Cargando(modulo);
@@ -294,6 +307,7 @@ impl Moo {
     }
 
     fn error_hud(&mut self, error: String) {
+        self.session_lease = None;
         self.estado_cliente = login::EstadoCliente::Elegir;
         self.moo_selected_ms = None;
         self.notificacion = Some(login::Notificacion::nueva(
@@ -372,6 +386,7 @@ impl eframe::App for Moo {
         if let Some(hud) = &mut self.hud {
             ctx.request_repaint_after(Duration::from_millis(500));
             if let Some(resultado) = hud.resultado() {
+                self.session_lease = None;
                 self.hud = None;
                 self.moo_selected_ms = None;
                 self.estado_cliente = login::EstadoCliente::Elegir;

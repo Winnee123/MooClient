@@ -30,7 +30,11 @@ ejecución dentro de Lunar.
 
 El agente lee `%APPDATA%\MooClient\config.json`. Para una prueba aislada se
 puede pasar `-Dmooclient.config=<ruta-absoluta>` en los argumentos JVM. La
-configuración se vuelve a leer mientras corre el juego.
+configuración se vuelve a leer mientras corre el juego. Los módulos también
+requieren `%LOCALAPPDATA%\MooClient\session.status` activo y reciente; el
+launcher lo renueva al seleccionar MooClient y lo desactiva al cerrarlo. Una
+señal abandonada caduca en dos segundos. Para pruebas aisladas se puede usar
+`-Dmooclient.session=<ruta-absoluta>`.
 
 El puente escribe `%LOCALAPPDATA%\MooClient\bridge.status` con el estado y
 contadores `world_ticks`, `aim_applied` y `jump_applied`. `waiting_game`,
@@ -40,5 +44,7 @@ haya movido la cámara: para eso debe aumentar `aim_applied` durante una
 prueba real. Los estados `error_mapping_or_schedule` y `error_tick` desactivan
 el puente.
 
-Falta validar en Lunar 1.8.9 la carga del agente, la resolución de clases,
-los objetivos, el movimiento de cámara y Jump Reset en una partida real.
+La carga del agente, la resolución de clases y el giro de Aim Assist se han
+observado en Lunar 1.8.9. Jump Reset también produjo saltos en una partida,
+pero la corrección de su momento de activación y el apagado de sesión todavía
+requieren una prueba visual con el agente actualizado.

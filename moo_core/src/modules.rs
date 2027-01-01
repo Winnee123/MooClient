@@ -534,7 +534,7 @@ pub static MODULOS: [Modulo; 68] = [
     Modulo {
         id: "jump_reset",
         nombre: "jump reset",
-        descripcion: "jumps once after a hit when the game adapter is connected.",
+        descripcion: "jumps on damage detected while grounded; does not change knockback velocity.",
         categoria: Categoria::Move,
     },
 ];

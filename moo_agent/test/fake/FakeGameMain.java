@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** A separate, synthetic 1.8.9-shaped game for end-to-end agent testing. */
 public final class FakeGameMain {
@@ -17,6 +18,25 @@ public final class FakeGameMain {
                 || !testRoot.equals(System.getenv("LOCALAPPDATA"))) {
             throw new IllegalStateException("The fake game needs an isolated data directory");
         }
+        Path session = Paths.get(testRoot, "MooClient", "session.status");
+        Files.createDirectories(session.getParent());
+        AtomicBoolean sessionActive = new AtomicBoolean(true);
+        writeSession(session, true);
+        Thread sessionHeartbeat = new Thread(() -> {
+            while (sessionActive.get()) {
+                try {
+                    writeSession(session, true);
+                    Thread.sleep(400);
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (Exception error) {
+                    throw new IllegalStateException("Synthetic MooClient session failed", error);
+                }
+            }
+        }, "Synthetic MooClient session");
+        sessionHeartbeat.setDaemon(true);
+        sessionHeartbeat.start();
         ave game = ave.A();
         game.h = new bew(1);
         game.h.C = true;
@@ -80,7 +100,47 @@ public final class FakeGameMain {
             Thread.sleep(50);
         }
         if (reportedJumps != 1) throw new AssertionError("Jump Reset status counter was not updated");
+        game.gameThread.submit(() -> {
+            game.h.C = false;
+            game.h.au = 0;
+        }).get();
+        Thread.sleep(120);
+        game.gameThread.submit(() -> game.h.au = 10).get();
+        Thread.sleep(120);
+        game.gameThread.submit(() -> {
+            game.h.C = true;
+            game.h.au = 8;
+        }).get();
+        Thread.sleep(250);
+        if (game.h.jumps != 1) throw new AssertionError("Airborne damage caused a late jump");
+        game.gameThread.submit(() -> game.h.au = 4).get();
+        Thread.sleep(120);
+        game.gameThread.submit(() -> game.h.au = 10).get();
+        until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (System.nanoTime() < until && game.h.jumps < 2) Thread.sleep(25);
+        if (game.h.jumps != 2) throw new AssertionError("A second damage pulse was missed");
+        sessionActive.set(false);
+        sessionHeartbeat.interrupt();
+        sessionHeartbeat.join(1000);
+        writeSession(session, false);
+        Thread.sleep(250);
+        game.gameThread.submit(() -> {
+            game.h.y = 0.0f;
+            game.h.au = 0;
+        }).get();
+        Thread.sleep(100);
+        game.gameThread.submit(() -> game.h.au = 10).get();
+        Thread.sleep(250);
+        if (game.h.y != 0.0f || game.h.jumps != 2) {
+            throw new AssertionError("Closed MooClient session continued to aim or jump");
+        }
         System.out.println("Synthetic game Aim Assist and Jump Reset passed");
+    }
+
+    private static void writeSession(Path session, boolean active) throws Exception {
+        Files.write(session, ("active=" + (active ? 1 : 0)
+                + "\npid=42\nupdated_ms=" + System.currentTimeMillis() + "\n")
+                .getBytes(StandardCharsets.UTF_8));
     }
 
     private static long counter(String status, String name) {

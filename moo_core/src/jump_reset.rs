@@ -23,7 +23,7 @@ pub struct Snapshot {
 pub struct Settings {
     /// Espera desde la detección del daño antes de permitir el salto.
     pub delay_ms: u64,
-    /// Cancela el intento si no se puede saltar dentro de esta ventana.
+    /// Cancela una espera explícita aunque todavía haya daño pendiente.
     pub max_wait_ms: u64,
 }
 
@@ -72,23 +72,29 @@ impl JumpReset {
             return false;
         }
 
-        // hurtTime sube al recibir daño. Detectamos el flanco de 0 a >0,
-        // evitando disparar repetidamente mientras el contador decrece.
-        if self.previous_hurt_time == 0 && snapshot.hurt_time > 0 {
-            self.pending_since_ms = Some(now_ms);
-        }
+        // El contador normalmente decrece. Una subida, incluso desde un valor
+        // no nulo, indica un golpe nuevo. Nunca se espera a aterrizar por un
+        // golpe observado en el aire: eso produciría un salto tardío.
+        let new_hit = snapshot.hurt_time > self.previous_hurt_time;
         self.previous_hurt_time = snapshot.hurt_time;
+        if new_hit {
+            self.pending_since_ms = snapshot.on_ground.then_some(now_ms);
+        }
 
         let Some(started) = self.pending_since_ms else {
             return false;
         };
+        if !snapshot.on_ground || snapshot.hurt_time == 0 || now_ms < started {
+            self.pending_since_ms = None;
+            return false;
+        }
         let elapsed = now_ms.saturating_sub(started);
 
         if elapsed > settings.max_wait_ms {
             self.pending_since_ms = None;
             return false;
         }
-        if elapsed < settings.delay_ms || !snapshot.on_ground {
+        if elapsed < settings.delay_ms {
             return false;
         }
 
@@ -127,11 +133,11 @@ mod tests {
     }
 
     #[test]
-    fn waits_until_grounded_but_respects_window() {
+    fn airborne_hit_never_turns_into_a_late_landing_jump() {
         let mut module = JumpReset::default();
         let settings = Settings {
             delay_ms: 20,
-            max_wait_ms: 100,
+            max_wait_ms: 300,
         };
         let airborne = Snapshot {
             hurt_time: 10,
@@ -143,7 +149,37 @@ mod tests {
         assert!(!module.tick(grounded(0), true, settings, 0));
         assert!(!module.tick(airborne, true, settings, 10));
         assert!(!module.tick(grounded(9), true, settings, 20));
-        assert!(module.tick(grounded(8), true, settings, 30));
+        assert!(!module.tick(grounded(8), true, settings, 250));
+        assert_eq!(module.last_jump_ms(), None);
+    }
+
+    #[test]
+    fn a_second_hit_refreshing_hurt_time_triggers_once_more() {
+        let mut module = JumpReset::default();
+        let settings = Settings::default();
+        assert!(!module.tick(grounded(0), true, settings, 0));
+        assert!(module.tick(grounded(10), true, settings, 50));
+        assert!(!module.tick(grounded(9), true, settings, 100));
+        assert!(!module.tick(grounded(4), true, settings, 150));
+        assert!(module.tick(grounded(10), true, settings, 200));
+        assert!(!module.tick(grounded(9), true, settings, 250));
+        assert_eq!(module.last_jump_ms(), Some(200));
+    }
+
+    #[test]
+    fn explicit_delay_is_cancelled_if_player_leaves_ground() {
+        let mut module = JumpReset::default();
+        let settings = Settings {
+            delay_ms: 100,
+            max_wait_ms: 180,
+        };
+        let mut airborne = grounded(9);
+        airborne.on_ground = false;
+        assert!(!module.tick(grounded(0), true, settings, 0));
+        assert!(!module.tick(grounded(10), true, settings, 50));
+        assert!(!module.tick(airborne, true, settings, 100));
+        assert!(!module.tick(grounded(8), true, settings, 200));
+        assert_eq!(module.last_jump_ms(), None);
     }
 
     #[test]

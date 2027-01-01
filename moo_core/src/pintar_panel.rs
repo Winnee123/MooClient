@@ -1001,7 +1001,7 @@ unsafe fn pintar_detalle(
             pintar_ajustes_clic(hdc, mp, st, tema, f);
         } else if m.id == "jump_reset" {
             let valores = [cfg.jump_reset_delay_ms, cfg.jump_reset_max_wait_ms];
-            let labels = ["delay after hit", "maximum wait for ground"];
+            let labels = ["delay after hit", "delay timeout"];
             for (n, &pista) in mp.jump_reset_sliders.iter().enumerate() {
                 let valor = valores[n];
                 ajuste_numerico(

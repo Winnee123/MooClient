@@ -20,8 +20,7 @@ MooClient.exe / HUD ── config.json ──► agente Java al inicio de Lunar
 `moo_agent` resuelve los miembros de Minecraft 1.8.9 por reflexión en la JVM
 iniciada por Lunar. Al seleccionar MooClient con Lunar cerrado, el EXE extrae
 el agente, añade su argumento `-javaagent` a un perfil estándar Lunar 1.8.9 sin
-Forge e intenta
-abrir ese perfil. Si el enlace no abre Lunar, abre el launcher y pulsa Jugar
+Forge e intenta abrir ese perfil. Si el enlace no abre Lunar, abre el launcher y pulsa Jugar
 en el perfil 1.8.9 estándar. Para instalarlo deben estar cerrados el juego y
 el launcher de Lunar: una sesión ya abierta no puede cargar el agente a
 posteriori.
@@ -31,6 +30,11 @@ relanzar Lunar. Una versión nueva del agente solo entra en vigor después de
 cerrar el juego y el launcher, volver a seleccionar MooClient y arrancar el
 juego de nuevo. Un fallo al preparar el perfil se muestra como aviso y no
 cierra el HUD.
+
+La configuración guardada no basta para activar módulos. Al seleccionar
+MooClient, el EXE renueva `session.status`; el agente solo ejecuta Aim Assist y
+Jump Reset mientras esa señal sea reciente. Al deseleccionar o cerrar
+MooClient la señal se apaga, y tras un cierre inesperado caduca en dos segundos.
 
 El launcher solo indica que MooClient está activo después de recibir un
 `bridge.status` reciente con el PID del juego y ticks de mundo. Los contadores `aim_applied` y
@@ -42,15 +46,19 @@ de paquetes; Normal y Human aplican deltas de cámara.
 
 Pasaron las pruebas Rust, las llamadas JNI con Java 8 y con la JRE 17 de Lunar,
 la resolución de miembros del JAR vanilla 1.8.9 y una partida sintética que
-verificó giro de cámara y un único Jump Reset. El puente se conectó a Lunar
+verificó giro de cámara y Jump Reset. El puente se conectó a Lunar
 1.8.9 sin Forge y el usuario confirmó que Aim Assist apuntaba. Tras observar
 temblor en el seguimiento, el modo Human filtra la dirección del objetivo,
 amortigua las correcciones pequeñas y mantiene el objetivo cuando dos jugadores
 están casi alineados. El puente aplica los giros mediante el método de cámara
 del juego, que mantiene sincronizadas las rotaciones actual y anterior usadas
 por el renderizado. Hay pruebas de estabilidad y del puente con un juego
-simulado; el ajuste nuevo aún requiere una comprobación visual tras reiniciar
-Lunar. Jump Reset aún no se ha verificado en una partida real.
+simulado; el usuario confirmó una mejora visual. Jump Reset saltó en Lunar,
+pero llegaba tarde. Ahora solo responde al daño detectado mientras el jugador
+está en el suelo; también reconoce otro golpe que renueva `hurtTime` antes de
+llegar a cero. Esa corrección y el apagado de sesión tienen pruebas sintéticas
+y aún requieren una comprobación visual en Lunar. El salto no modifica el
+retroceso horizontal ya aplicado.
 
 ## Compilación
 
