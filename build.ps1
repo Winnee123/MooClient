@@ -60,6 +60,8 @@ try {
     if (-not (Test-Path -LiteralPath $env:MOO_AGENT_JAR -PathType Leaf)) {
         throw 'No se generó moo-agent.jar.'
     }
+    & (Join-Path $root 'moo_agent\test\run-fake.ps1') -AgentJar $env:MOO_AGENT_JAR
+    if ($LASTEXITCODE -ne 0) { throw 'Falló la prueba del puente en el juego simulado.' }
 
     $launcherManifest = Join-Path $root 'moo_dll_test\Cargo.toml'
     $launcherTarget = Join-Path $root 'moo_dll_test\target-msvc'

@@ -46,9 +46,11 @@ verificó giro de cámara y un único Jump Reset. El puente se conectó a Lunar
 1.8.9 sin Forge y el usuario confirmó que Aim Assist apuntaba. Tras observar
 temblor en el seguimiento, el modo Human filtra la dirección del objetivo,
 amortigua las correcciones pequeñas y mantiene el objetivo cuando dos jugadores
-están casi alineados. Hay pruebas de estabilidad con realimentación de cámara;
-el ajuste nuevo aún requiere una comprobación visual en Lunar. Jump Reset aún
-no se ha verificado en una partida real.
+están casi alineados. El puente aplica los giros mediante el método de cámara
+del juego, que mantiene sincronizadas las rotaciones actual y anterior usadas
+por el renderizado. Hay pruebas de estabilidad y del puente con un juego
+simulado; el ajuste nuevo aún requiere una comprobación visual tras reiniciar
+Lunar. Jump Reset aún no se ha verificado en una partida real.
 
 ## Compilación
 

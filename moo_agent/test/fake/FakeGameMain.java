@@ -42,6 +42,11 @@ public final class FakeGameMain {
             Thread.sleep(25);
         }
         if (!(game.h.y < 0.0f)) throw new AssertionError("Aim Assist did not turn the camera");
+        if (game.h.turns < 1) throw new AssertionError("Aim Assist bypassed vanilla setAngles");
+        if (Math.abs(game.h.A - game.h.y) > 0.0001f
+                || Math.abs(game.h.B - game.h.z) > 0.0001f) {
+            throw new AssertionError("Aim Assist left previous camera angles out of sync");
+        }
         String firstStatus = "";
         until = System.nanoTime() + TimeUnit.SECONDS.toNanos(7);
         while (System.nanoTime() < until) {
@@ -107,7 +112,8 @@ final class ave {
 abstract class pk {
     private final int id;
     public double s, t, u;
-    public float y, z, K;
+    public float y, z, A, B, K;
+    public int turns;
     public boolean C;
     public pk m;
     public boolean invisible, water, lava;
@@ -117,6 +123,16 @@ abstract class pk {
     public boolean f(wn viewer) { return invisible; }
     public boolean V() { return water; }
     public boolean ab() { return lava; }
+    public void c(float yawInput, float pitchInput) {
+        float oldYaw = y;
+        float oldPitch = z;
+        y = (float) (y + yawInput * 0.15d);
+        z = (float) (z - pitchInput * 0.15d);
+        z = Math.max(-90.0f, Math.min(90.0f, z));
+        A += y - oldYaw;
+        B += z - oldPitch;
+        turns++;
+    }
 }
 
 abstract class pr extends pk {

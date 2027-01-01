@@ -47,9 +47,15 @@ public final class GameBridgeBindingsTest {
             Field hitType = member(bindingsType, bindings, "hitType");
             Field world = member(bindingsType, bindings, "world");
             Field player = member(bindingsType, bindings, "player");
+            Method turn = methodMember(bindingsType, bindings, "turn");
             if (!"K".equals(height.getName()) || height.getType() != float.class
                     || !"a".equals(hitType.getName()) || !hitType.getType().isEnum()
-                    || !"f".equals(world.getName()) || !"h".equals(player.getName())) {
+                    || !"f".equals(world.getName()) || !"h".equals(player.getName())
+                    || !"c".equals(turn.getName()) || !"pk".equals(turn.getDeclaringClass().getName())
+                    || turn.getReturnType() != void.class
+                    || turn.getParameterTypes().length != 2
+                    || turn.getParameterTypes()[0] != float.class
+                    || turn.getParameterTypes()[1] != float.class) {
                 throw new AssertionError("Vanilla 1.8.9 layout changed");
             }
         }
@@ -61,5 +67,12 @@ public final class GameBridgeBindingsTest {
         Field member = bindingsType.getDeclaredField(name);
         member.setAccessible(true);
         return (Field) member.get(bindings);
+    }
+
+    private static Method methodMember(Class<?> bindingsType, Object bindings, String name)
+            throws ReflectiveOperationException {
+        Field member = bindingsType.getDeclaredField(name);
+        member.setAccessible(true);
+        return (Method) member.get(bindings);
     }
 }

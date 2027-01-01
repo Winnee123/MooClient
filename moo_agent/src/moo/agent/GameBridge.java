@@ -179,10 +179,17 @@ public final class GameBridge {
                         || Math.abs(output[0]) > 45 || Math.abs(output[1]) > 45) {
                     throw new IllegalStateException("Native Aim Assist output out of range");
                 }
-                game.yaw.setFloat(player, game.yaw.getFloat(player) + (float) output[0]);
-                float pitch = game.pitch.getFloat(player) + (float) output[1];
-                game.pitch.setFloat(player, Math.max(-90.0f, Math.min(90.0f, pitch)));
+                float beforeYaw = game.yaw.getFloat(player);
+                float beforePitch = game.pitch.getFloat(player);
+                // Vanilla's mouse path updates current and previous rotations
+                // together. Writing only rotationYaw/Pitch makes the renderer
+                // interpolate between inconsistent values until the next tick.
                 if (Math.abs(output[0]) > 0.0001 || Math.abs(output[1]) > 0.0001) {
+                    game.turn.invoke(player, (float) (output[0] / 0.15),
+                            (float) (-output[1] / 0.15));
+                }
+                if (Math.abs(game.yaw.getFloat(player) - beforeYaw) > 0.0001
+                        || Math.abs(game.pitch.getFloat(player) - beforePitch) > 0.0001) {
                     aimApplied++;
                 }
             }
@@ -281,7 +288,7 @@ public final class GameBridge {
 
     /** Resolved members of this exact game classloader; no MCP classes on our classpath. */
     private static final class Bindings {
-        final Method singleton, enqueue, eyeHeight, isAlive, isSpectator, isUsingItem;
+        final Method singleton, enqueue, eyeHeight, isAlive, isSpectator, isUsingItem, turn;
         final Method isKeyDown, lineOfSight, isInvisible, getTeam;
         final Method entityId, inWater, inLava, jump;
         final Field world, player, gameSettings, currentScreen, focused, objectMouseOver;
@@ -317,6 +324,7 @@ public final class GameBridge {
             entityClass = x.getDeclaringClass();
             entityId = method(playerClass, new Class<?>[0], "F", "getEntityId");
             eyeHeight = method(playerClass, new Class<?>[0], "aS", "getEyeHeight");
+            turn = method(playerClass, new Class<?>[]{float.class, float.class}, "c", "setAngles");
             isAlive = method(playerClass, new Class<?>[0], "ai", "isEntityAlive");
             isSpectator = method(playerClass, new Class<?>[0], "v", "isSpectator");
             isUsingItem = method(playerClass, new Class<?>[0], "bS", "isUsingItem");
@@ -335,6 +343,7 @@ public final class GameBridge {
                     || onGround.getType() != boolean.class || hurtTime.getType() != int.class
                     || focused.getType() != boolean.class || isFlying.getType() != boolean.class
                     || eyeHeight.getReturnType() != float.class
+                    || turn.getReturnType() != void.class
                     || entityId.getReturnType() != int.class
                     || isAlive.getReturnType() != boolean.class
                     || isSpectator.getReturnType() != boolean.class
