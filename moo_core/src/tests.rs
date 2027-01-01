@@ -20,6 +20,7 @@ fn prueba(nombre: &str) -> App {
         st,
         session: bridge::HudSession::default(),
         scene: visible::Screen::default(),
+        salud_visual: visuales::Monitor::default(),
         game_pid: None,
         conoce_estado_juego: false,
         dir,
@@ -41,6 +42,7 @@ fn reiniciar_lunar_con_el_hud_abierto_desactiva_ambos_modulos() {
         no_jump_delay: true,
         paused: false,
         modules: None,
+        visual_status: false,
     });
     app.actualizar_partida(123, features);
     let aim = indice_por_id("aim_assist").unwrap();
@@ -284,6 +286,7 @@ fn permisos_de_extension_dependen_del_juego_y_la_pantalla() {
     let mut app = prueba("capabilities");
     let all = Some(bridge::Features {
         modules: Some(i32::MAX as u32),
+        visual_status: true,
         ..Default::default()
     });
     app.actualizar_partida(101, all);
@@ -341,6 +344,7 @@ fn las_69_filas_respetan_las_capacidades_de_la_partida() {
         no_jump_delay: true,
         paused: false,
         modules: Some((i32::MAX as u32) & !2),
+        visual_status: true,
     };
     let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
     let mut imgui = ImguiRenderer::new().unwrap();
@@ -405,6 +409,96 @@ fn las_69_filas_respetan_las_capacidades_de_la_partida() {
             );
         }
     }
+}
+
+#[test]
+fn clic_derecho_visual_permite_cambiar_y_guardar_cada_control() {
+    let mut app = prueba("visual-settings");
+    let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
+    let mut imgui = ImguiRenderer::new().unwrap();
+    modules::actualizar_puente(Some(bridge::Features {
+        modules: Some(i32::MAX as u32 & !2),
+        visual_status: true,
+        silent: true,
+        ..Default::default()
+    }));
+    for (w, h) in [(320, 320), (854, 480), (1280, 720)] {
+        app.st.geometria = (0, 0, w, h);
+        let lp = layout_panel(w, h);
+        for &(id, ops) in visuales::ESQUEMAS {
+            let i = indice_por_id(id).unwrap();
+            app.st.config = Config::default();
+            let tab = MODULOS[i].categoria;
+            app.st.pestana = tab;
+            app.st.modulo_seleccionado = None;
+            let max = layout_modulos_pagina(&lp, tab, 0, None, &app.st.config, false).max_scroll;
+            let (offset, x, y) = (0..=max)
+                .step_by(PASO_MODULO as usize)
+                .chain(std::iter::once(max))
+                .find_map(|offset| {
+                    let mp = layout_modulos_pagina(&lp, tab, offset, None, &app.st.config, false);
+                    mp.filas
+                        .iter()
+                        .find(|r| {
+                            r.indice == i && mp.area_lista.contiene(r.caja.l + 12, r.caja.t + 20)
+                        })
+                        .map(|r| (offset, r.caja.l + 12, r.caja.t + 20))
+                })
+                .expect("visible module row");
+            app.st.scroll = offset;
+            let activo = app.st.config.modulo_activo(i);
+            assert!(app.clic_derecho(x, y), "{w} {id}");
+            assert_eq!(app.st.modulo_seleccionado, Some(i));
+            assert_eq!(app.st.config.modulo_activo(i), activo);
+            let base = layout_modulos_pagina(&lp, tab, 0, Some(i), &app.st.config, false);
+            assert_eq!(base.visuales.len(), ops.len());
+            if let Some(dir) = std::env::var_os("MOO_GUI_PREVIEW").map(PathBuf::from) {
+                fs::create_dir_all(&dir).unwrap();
+                if w == 854 || id == "name_tags" || id == "item_esp" {
+                    let pixels = render_gui(&app, &mut imgui);
+                    guardar_bmp_gui(&dir.join(format!("settings-{id}-{w}.bmp")), &pixels, w, h);
+                }
+            }
+            for (n, &op) in ops.iter().enumerate() {
+                app.st.scroll =
+                    ((base.visuales[n].t - base.area_lista.t).max(0) as usize).min(base.max_scroll);
+                let mp =
+                    layout_modulos_pagina(&lp, tab, app.st.scroll, Some(i), &app.st.config, false);
+                let fila = mp.visuales[n];
+                let (lo, hi) = op.limites();
+                let target = if op.inicial == lo { hi } else { lo };
+                let c = op.zona(fila);
+                let y = (c.t + c.b) / 2;
+                let x = match op.tipo {
+                    visuales::Control::Barra(..) => c.l,
+                    _ => {
+                        let z = op.segmento(fila, target);
+                        (z.l + z.r) / 2
+                    }
+                };
+                assert!(mp.area_lista.contiene(x, y), "{id} {} at {w}", op.clave);
+                app.clic(x, y);
+                if matches!(op.tipo, visuales::Control::Barra(..)) {
+                    assert!(app.st.slider.is_some(), "{id} {}", op.clave);
+                    app.mover(if target == hi { c.r } else { c.l }, y);
+                    app.soltar();
+                }
+                let json = fs::read_to_string(app.dir.join("config.json")).unwrap();
+                assert_eq!(
+                    Config::parsear(&json).visuales.get(id, op.clave),
+                    target,
+                    "{w} {id} {}",
+                    op.clave
+                );
+                assert_eq!(app.st.config.modulo_activo(i), activo);
+            }
+            assert!(app.clic_derecho(base.volver.l + 3, base.volver.t + 4));
+            assert_eq!(app.st.scroll, offset);
+        }
+    }
+    modules::actualizar_puente(None);
+    fs::remove_file(app.dir.join("config.json")).unwrap();
+    fs::remove_dir(app.dir).unwrap();
 }
 
 #[test]
@@ -783,6 +877,28 @@ fn el_aro_se_mueve_al_arrastrar_cada_extremo_del_rango() {
             "{extremo}: solo cambiaron {cambios} píxeles del aro"
         );
     }
+}
+
+pub(crate) fn verificar_marcadores_reales(scene: visible::Screen) -> bool {
+    let _guard = IMGUI.lock().unwrap_or_else(|e| e.into_inner());
+    let mut imgui = ImguiRenderer::new().unwrap();
+    let mut app = prueba("ipc-live");
+    app.st.menu_abierto = false;
+    let empty = render_gui(&app, &mut imgui);
+    app.scene = scene;
+    let result = render_gui(&app, &mut imgui);
+    if let Some(dir) = std::env::var_os("MOO_GUI_PREVIEW").map(PathBuf::from) {
+        fs::create_dir_all(&dir).unwrap();
+        guardar_bmp_gui(&dir.join("ipc-marker.bmp"), &result, 854, 480);
+    }
+    let changed = |x: usize, y: usize| {
+        let pixel = (y * 854 + x) * 4;
+        result[pixel..pixel + 3] != empty[pixel..pixel + 3]
+    };
+    (212..269)
+        .filter(|&y| (402..411).any(|x| changed(x, y)))
+        .count()
+        > 25
 }
 
 #[test]

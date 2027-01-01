@@ -57,7 +57,7 @@ activados. Lee los porcentajes `jump_reset_chance_pct`,
 `jump_reset_accuracy_min_pct` y `jump_reset_accuracy_max_pct` con valor
 predeterminado de 100.
 
-El protocolo 4 exige una señal reciente en
+El protocolo 5 exige una señal reciente en
 `%LOCALAPPDATA%\MooClient\session.status`. El HUD publica `active`, `pid`,
 `game_pid`, `aim`, `jump` y `updated_ms` cada 250 ms mientras haya módulos
 activos y el juego tenga el foco. Cuando se activa un módulo de movimiento
@@ -77,13 +77,21 @@ Sprint y el bit 1 para No Jump Delay. Para confirmar un giro comprueba que
 aumente `aim_applied`. Los estados `error_mapping_or_schedule` y `error_tick` desactivan
 el puente.
 
-En `bridge.status`, el protocolo 4 requiere el campo `modules` incluso
+En `bridge.status`, el protocolo 5 requiere el campo `modules` incluso
 cuando no se detecta ninguna función adicional. La máscara de la sesión
 se cruza con las funciones disponibles en ese momento. En una pantalla
 abierta solo se aceptan permisos de inventario y cada acción vuelve a
 comprobar la clase de pantalla. El agente publica los marcadores por JNI
 en un búfer de Windows asociado al PID, sin escribir listas de entidades en
 el disco. La [guía de módulos](../MODULES.md) recoge los límites por función.
+
+Durante el dibujo, la primera fila `status` informa de la cámara y del
+estado de la lectura incluso sin objetivos. La proyección de entidades
+incluye la distancia en décimas de bloque. Un error de publicación temporal
+se reintenta al siguiente ciclo. `visual_fullbright_brightness` y
+`visual_anti_debuff_reduction` son porcentajes de la configuración del HUD.
+La compilación completa incluye una prueba de extremo a extremo entre una
+JVM de prueba y el dibujado en Rust con el JAR de producción.
 
 La carga del agente, la resolución de clases y el giro de Aim Assist se han
 observado en Lunar 1.8.9. Jump Reset también produjo saltos en una partida,

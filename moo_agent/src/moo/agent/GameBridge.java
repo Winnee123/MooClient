@@ -191,7 +191,8 @@ public final class GameBridge {
                 worldTicks++;
                 nextWorldMs = nowMs + 45;
                 game.locals.tick(context, nowMs, minecraft, world, player, options, screen, pointed,
-                        alive ? config.modules : 0, canMove, attacking, mining, usingItem);
+                        alive ? config.modules : 0, canMove, attacking, mining, usingItem,
+                        config.fullbrightBrightness, config.antiDebuffReduction);
                 game.movement.tick(player, options, canMove && config.sprintEnabled,
                         canMove && config.noJumpDelayEnabled);
             }
@@ -308,6 +309,7 @@ public final class GameBridge {
         if (!active) return;
         active = false;
         scheduler.shutdownNow();
+        if (bindings != null) bindings.locals.restoreVisuals();
         publish("error_" + stage);
         System.err.println("[MooClient] bridge " + stage + ": "
                 + failure.getClass().getSimpleName());
@@ -318,6 +320,7 @@ public final class GameBridge {
         if (!active) return;
         active = false;
         scheduler.shutdownNow();
+        if (bindings != null) bindings.locals.restoreVisuals();
         publish("stopped");
         MooNative.destroy(context);
     }
@@ -332,7 +335,7 @@ public final class GameBridge {
             Path part = statusPath.resolveSibling("bridge.status.tmp");
             int movement = game == null ? 0 : bits(game.movement.supportsSprint(),
                     game.movement.supportsNoJumpDelay());
-            Files.write(part, ("protocol=4\nstate=" + state + "\nmovement=" + movement
+            Files.write(part, ("protocol=5\nstate=" + state + "\nmovement=" + movement
                     + "\nmodules=" + modules
                     + "\npid=" + processId + "\nupdated_ms=" + now
                     + "\nworld_ticks=" + worldTicks

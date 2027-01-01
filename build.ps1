@@ -37,6 +37,7 @@ foreach ($tool in @($cargo, $rustc, $rustdoc)) {
 $previousRustc = $env:RUSTC
 $previousRustdoc = $env:RUSTDOC
 $previousAgentJar = $env:MOO_AGENT_JAR
+$previousHudClasses = $env:MOO_HUD_CLASSES
 try {
     $env:RUSTC = $rustc
     $env:RUSTDOC = $rustdoc
@@ -63,6 +64,15 @@ try {
     & (Join-Path $root 'moo_agent\test\run-fake.ps1') -AgentJar $env:MOO_AGENT_JAR
     if ($LASTEXITCODE -ne 0) { throw 'Falló la prueba del puente en el juego simulado.' }
 
+    # Exercise the packaged DLL, shared frame and real desktop renderer together.
+    $env:MOO_HUD_CLASSES = Join-Path $root 'moo_agent\build\test-classes'
+    & javac -source 8 -target 8 -encoding UTF-8 -cp $env:MOO_AGENT_JAR -d $env:MOO_HUD_CLASSES `
+        (Join-Path $root 'moo_agent\test\moo\agent\VisibleHudTest.java') `
+        (Join-Path $root 'moo_agent\test\moo\agent\HudIpcFixture.java')
+    if ($LASTEXITCODE -ne 0) { throw 'Falló la compilación de la prueba visual.' }
+    & $cargo test --locked --manifest-path (Join-Path $root 'moo_core\Cargo.toml') --target $target --target-dir $runtimeTarget --lib visible::ipc_test::java_hud_ipc -- --ignored --exact
+    if ($LASTEXITCODE -ne 0) { throw 'Falló el flujo de marcadores de Java al HUD.' }
+
     $launcherManifest = Join-Path $root 'moo_dll_test\Cargo.toml'
     $launcherTarget = Join-Path $root 'moo_dll_test\target-msvc'
     & $cargo test --locked --manifest-path $launcherManifest --bin moo-client --target $target --target-dir $launcherTarget
@@ -81,6 +91,8 @@ try {
     else { $env:RUSTC = $previousRustc }
     if ($null -eq $previousRustdoc) { Remove-Item Env:RUSTDOC -ErrorAction SilentlyContinue }
     else { $env:RUSTDOC = $previousRustdoc }
+    if ($null -eq $previousHudClasses) { Remove-Item Env:MOO_HUD_CLASSES -ErrorAction SilentlyContinue }
+    else { $env:MOO_HUD_CLASSES = $previousHudClasses }
     if ($null -eq $previousAgentJar) { Remove-Item Env:MOO_AGENT_JAR -ErrorAction SilentlyContinue }
     else { $env:MOO_AGENT_JAR = $previousAgentJar }
 }

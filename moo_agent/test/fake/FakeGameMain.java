@@ -59,7 +59,7 @@ public final class FakeGameMain {
         while (System.nanoTime() < until) {
             if (Files.isRegularFile(status)) {
                 String state = new String(Files.readAllBytes(status), StandardCharsets.UTF_8);
-                if (state.contains("protocol=4\nstate=ready") && counter(state, "movement") == 3 && (counter(state, "modules") & 65) == 65
+                if (state.contains("protocol=5\nstate=ready") && counter(state, "movement") == 3 && (counter(state, "modules") & 65) == 65
                         && counter(state, "world_ticks") > 0) {
                     ready = true;
                     break;

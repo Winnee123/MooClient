@@ -66,6 +66,7 @@ pub enum Hover {
     AimModo(usize),
     AimSlider(usize),
     JumpResetSlider(usize),
+    Visual(usize),
     Perfil,
     Importar,
 }
@@ -201,6 +202,7 @@ pub struct ModulosPagina {
     pub aim_sliders: [Caja; 6],
     pub jump_reset_sliders: [Caja; RANGOS_JUMP_RESET.len()],
     pub jump_reset_accuracy: Caja,
+    pub visuales: Vec<Caja>,
     pub cps: Caja,
     pub cps_max: Caja,
     pub activacion_hold: Caja,
@@ -296,6 +298,22 @@ fn layout_detalle(c: Caja, id: &str, cfg: &Config, ritmo: bool, scroll: usize) -
         Caja::nueva(c.l, r.b + 7, c.r, c.b)
     };
     mp.detalles = d;
+    let opciones = crate::visuales::opciones(id);
+    if !opciones.is_empty() {
+        let area = Caja::nueva(d.l, d.t + if dos { 0 } else { 2 }, d.r, d.b);
+        let paso = (area.alto() / opciones.len() as i32).clamp(52, 64);
+        mp.area_lista = area;
+        mp.max_scroll = (paso * opciones.len() as i32 - area.alto()).max(0) as usize;
+        let top = area.t - scroll.min(mp.max_scroll) as i32;
+        let right = area.r - if mp.max_scroll > 0 { 14 } else { 2 };
+        mp.visuales = (0..opciones.len())
+            .map(|n| {
+                let y = top + n as i32 * paso;
+                Caja::nueva(area.l + 2, y, right, y + paso)
+            })
+            .collect();
+        return mp;
+    }
     let tabs = Caja::nueva(
         d.l,
         d.t,
@@ -482,6 +500,17 @@ pub fn hit_test_menu(
         // porción dibujada dentro de la lista puede recibir clics.
         if !mp.area_lista.contiene(x, y) {
             return None;
+        }
+        if let Some(modulo) = seleccion.and_then(|i| MODULOS.get(i)) {
+            for (i, (op, &fila)) in crate::visuales::opciones(modulo.id)
+                .iter()
+                .zip(&mp.visuales)
+                .enumerate()
+            {
+                if op.zona(fila).contiene(x, y) {
+                    return Some(Hover::Visual(i));
+                }
+            }
         }
         for (caja, hover) in [
             (mp.activacion_hold, Hover::AutoClickerHold),

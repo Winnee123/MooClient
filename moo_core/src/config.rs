@@ -204,6 +204,7 @@ impl Posicion {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    pub(crate) visuales: crate::visuales::Ajustes,
     pub watermark: bool,
     pub arraylist: bool,
     pub keystrokes: bool,
@@ -246,6 +247,7 @@ impl Default for Config {
             pos_keystrokes: Posicion::AUTO,
             pos_debug: Posicion::AUTO,
             pos_notifications: Posicion::AUTO,
+            visuales: Default::default(),
             modulos: vec![false; MODULOS.len()],
             auto_clicker_activacion: ActivacionAutoClicker::Hold,
             auto_clicker_cps_modo: CpsAutoClicker::Fixed,
@@ -306,6 +308,7 @@ fn leer_entero(texto: &str, clave: &str) -> Option<i32> {
 impl Config {
     pub fn parsear(texto: &str) -> Self {
         let mut cfg = Self::default();
+        cfg.visuales.cargar(|key| leer_entero(texto, key));
         if let Some(v) = leer_bool(texto, "watermark") {
             cfg.watermark = v;
         }
@@ -448,6 +451,7 @@ impl Config {
 
     pub fn a_json(&self) -> String {
         let mut salida = String::from("{\n");
+        self.visuales.escribir(&mut salida);
         salida.push_str(&format!("  \"watermark\": {},\n", self.watermark));
         salida.push_str(&format!("  \"arraylist\": {},\n", self.arraylist));
         salida.push_str(&format!("  \"keystrokes\": {},\n", self.keystrokes));
@@ -681,6 +685,7 @@ mod tests {
             pos_keystrokes: Posicion { x: 30, y: 500 },
             pos_debug: Posicion { x: 20, y: 120 },
             pos_notifications: Posicion::AUTO,
+            visuales: Default::default(),
             modulos: vec![false; MODULOS.len()],
             auto_clicker_activacion: ActivacionAutoClicker::Toggle,
             auto_clicker_cps_modo: CpsAutoClicker::Range,

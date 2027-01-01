@@ -55,6 +55,12 @@ public final class VisualSettingsTest {
         check(first.aJ == 0.6f && second.aJ == 10.0f, "Settings replacement leaked brightness");
         visuals.tick(game, player, second, 0);
         check(second.aJ == 1.0f, "Disable did not restore gamma");
+        visuals.tick(game, player, first, VisualSettings.FULLBRIGHT, 725, 100);
+        check(first.aJ == 7.25f, "Configured gamma ignored");
+        visuals.tick(game, player, first, VisualSettings.FULLBRIGHT, 250, 100);
+        check(first.aJ == 2.5f, "Live gamma reduction ignored");
+        visuals.release();
+        check(first.aJ == 0.6f, "Live gamma reduction lost original slider");
 
         visuals.tick(game, player, first, VisualSettings.FULLBRIGHT);
         first.aJ = 0.38f;
@@ -99,6 +105,24 @@ public final class VisualSettingsTest {
         effects.tick(game, view, null, VisualSettings.ANTI_DEBUFF);
         check(view.timeInPortal == 0 && view.prevTimeInPortal == 0 && view.portalCounter == 4
                 && view.nausea, "Modified more than the visual samples");
+        effects.tick(game, view, null, VisualSettings.ANTI_DEBUFF, 1000, 50);
+        float original = 0.5f + 1f / 150f;
+        check(view.timeInPortal == original * 0.5f && view.prevTimeInPortal == 0.25f,
+                "Changing reduction must use original samples");
+        effects.tick(game, view, null, VisualSettings.ANTI_DEBUFF, 1000, 50);
+        check(view.timeInPortal == original * 0.5f, "Reduction compounded within a tick");
+        view.prevTimeInPortal = view.timeInPortal;
+        view.timeInPortal += 1f / 150f;
+        effects.tick(game, view, null, VisualSettings.ANTI_DEBUFF, 1000, 50);
+        check(Math.abs(view.timeInPortal - (original + 1f / 150f) * 0.5f) < 1e-6, "Reduced the ramp twice");
+        effects.tick(game, view, null, 0);
+        check(Math.abs(view.timeInPortal - (original + 1f / 150f)) < 1e-6 && view.prevTimeInPortal == original,
+                "Disabling did not restore nausea samples");
+        effects.tick(game, view, null, VisualSettings.ANTI_DEBUFF, 1000, 25);
+        view.timeInPortal = 0.9f;
+        view.prevTimeInPortal = 0.8f;
+        effects.release();
+        check(view.timeInPortal == 0.9f && view.prevTimeInPortal == 0.8f, "Overwrote another camera effect");
         System.out.println("Fullbright gamma, restoration and nausea-only visual checks passed");
     }
 

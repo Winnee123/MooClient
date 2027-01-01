@@ -15,13 +15,23 @@ final class LocalModules {
     private final LocalDelays delays;
     private final LocalConsumables consumables;
     private final VisibleHud hud;
+    private final HudWriter writer;
     private boolean hudReady = true, showingFrame;
     private String notice = "";
     private long until;
     private Object level;
     private boolean privateWorld;
 
+    interface HudWriter {
+        int publish(long context, byte[] frame);
+    }
+
     LocalModules(Class<?> game, Class<?> player, Class<?> options) {
+        this(game, player, options, MooNative::publishHud);
+    }
+
+    LocalModules(Class<?> game, Class<?> player, Class<?> options, HudWriter writer) {
+        this.writer = writer;
         rules = new TargetRules(game, player, options);
         visuals = new VisualSettings(game, player, options);
         edge = new EdgeWalk(game, player, options);
@@ -47,7 +57,7 @@ final class LocalModules {
 
     void tick(long context, long now, Object game, Object world, Object player, Object options,
               Object screen, Object pointed, int permissions, boolean playing,
-              boolean attacking, boolean mining, boolean using) {
+              boolean attacking, boolean mining, boolean using, int brightness, int reduction) {
         if (level != world) {
             release(context);
             level = world;
@@ -65,7 +75,7 @@ final class LocalModules {
         edge.tick(game, player, options, active);
         inventory.tick(game, player, screen, inMenu, now);
         chest.tick(game, player, screen, active | inMenu, now);
-        visuals.tick(game, player, options, active);
+        visuals.tick(game, player, options, active, brightness, reduction);
         delays.tick(game, player, active, attacking, mining, using);
 
         String update = rules.pollNotice();
@@ -77,18 +87,31 @@ final class LocalModules {
         if (!hudReady) return;
         String rows = hud.frame(game, player, active);
         if (!notice.isEmpty()) rows = "notice,0,0,0,0," + notice + "\n" + rows;
+        if ((active & hud.supported()) != 0) rows = "status,0,0,0,0," + hud.status() + "\n" + rows;
         publish(context, rows);
     }
 
+    static byte[] packet(long time, String rows) {
+        String payload = time + "\n" + rows;
+        // Only complete ASCII records may cross the JNI page boundary.
+        if (payload.length() > 4096) payload = payload.substring(0, payload.lastIndexOf('\n', 4095) + 1);
+        return payload.getBytes(StandardCharsets.US_ASCII);
+    }
+
     private void publish(long context, String rows) {
-        if (!showingFrame && rows.isEmpty()) return;
+        if (!hudReady || (!showingFrame && rows.isEmpty())) return;
         try {
-            byte[] frame = (System.currentTimeMillis() + "\n" + rows).getBytes(StandardCharsets.US_ASCII);
-            hudReady = MooNative.publishHud(context, frame) == 0;
-            showingFrame = hudReady && !rows.isEmpty();
-        } catch (RuntimeException | LinkageError unavailable) {
+            byte[] frame = packet(System.currentTimeMillis(), rows);
+            if (writer.publish(context, frame) == 0) showingFrame = !rows.isEmpty();
+        } catch (RuntimeException transientFailure) {
+            // A transient failure must not permanently withdraw every HUD module.
+        } catch (LinkageError unavailable) {
             hudReady = showingFrame = false;
         }
+    }
+
+    void restoreVisuals() {
+        visuals.release();
     }
 
     void release(long context) {

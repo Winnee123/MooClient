@@ -87,7 +87,7 @@ pub enum Motor {
     Puente,
 }
 
-/// Índices del protocolo 4 compartidos con el agente. El HUD solo permite
+/// Índices de los protocolos 4 y 5 compartidos con el agente. El HUD solo permite
 /// activar funciones cuyo adaptador está disponible en esta instancia.
 pub const EXTENSIONES: &[&str] = &[
     "fullbright",    // 0
@@ -141,7 +141,7 @@ pub fn activas(cfg: &crate::config::Config, inventario: bool) -> u32 {
     }
     let mut bits = 0;
     for (m, &on) in MODULOS.iter().zip(&cfg.modulos) {
-        if !on {
+        if !on || !m.disponible() {
             continue;
         }
         let admite_menu = matches!(
@@ -171,6 +171,10 @@ impl Modulo {
         ) || extension(self.id) != 0
     }
 
+    fn visual_del_puente(&self) -> bool {
+        extension(self.id) != 0 && !crate::visuales::opciones(self.id).is_empty()
+    }
+
     pub fn disponible(&self) -> bool {
         if self.motor() == Motor::Local {
             return true;
@@ -180,6 +184,7 @@ impl Modulo {
                 "sprint" => f.sprint,
                 "no_jump_delay" => f.no_jump_delay,
                 "aim_assist" | "jump_reset" => true,
+                _ if !f.visual_status && self.visual_del_puente() => false,
                 _ => f.modules.unwrap_or(0) & extension(self.id) != 0,
             })
         })
@@ -195,7 +200,13 @@ impl Modulo {
     pub fn estado_puente(&self) -> &'static str {
         match PUENTE_LISTO.with(Cell::get) {
             None => "bridge off",
-            Some(f) if !f.silent || (f.modules.is_none() && extension(self.id) != 0) => "update",
+            Some(f)
+                if (!f.visual_status && self.visual_del_puente())
+                    || !f.silent
+                    || (f.modules.is_none() && extension(self.id) != 0) =>
+            {
+                "update"
+            }
             Some(_) if self.solo_local() => "local only",
             Some(_) => "unavailable",
         }

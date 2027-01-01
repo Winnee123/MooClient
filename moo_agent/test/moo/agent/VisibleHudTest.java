@@ -1,5 +1,6 @@
 package moo.agent;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -17,12 +18,14 @@ public final class VisibleHudTest {
         check(missing.supported() == 0 && missing.frame(new Object(), new Object(), ALL).isEmpty(), "unsupported");
         check(new VisibleHud(Object.class, Local.class).supported() == PING, "independent ping");
         testCamera(hud);
+        testDiagnostics(hud);
         testVisibility(hud);
         testOtherEntities(hud);
         testPath(hud);
         testBlockHits(hud);
         testRenderedChests(hud);
         testLimitsAndPing(hud);
+        testPublication();
         System.out.println("VisibleHud tests passed");
     }
 
@@ -32,12 +35,13 @@ public final class VisibleHudTest {
         other.name = "\u00a7aPl,a y\ner_8\u00e1";
         mc.theWorld.loadedEntityList.add(other);
         check(mc.frame(hud, 0).isEmpty(), "off");
-        check(mc.frame(hud, NAMES).equals("player,5000,5000,500,1000,Player_8\n"), "centered and sanitized");
-        check(mc.frame(hud, BOXES).equals("player,5000,5000,500,1000,Player\n"), "boxes without names");
+        check(mc.frame(hud, NAMES).equals("player,5000,5000,500,1000,Player_8,100\n"), "centered and sanitized");
+        check(mc.frame(hud, BOXES).equals("player,5000,5000,500,1000,Player,100\n"), "boxes without names");
         check(mc.frame(hud, POINTERS).equals(mc.frame(hud, BOXES)), "pointers");
         other.posX = 4;
         mc.timer.renderPartialTicks = 0.5f;
         check(mc.frame(hud, NAMES).startsWith("player,4000,5000,"), "partial ticks");
+        check(mc.frame(hud, NAMES).endsWith(",102\n"), "interpolated distance");
         mc.displayWidth = 2000;
         check(mc.frame(hud, NAMES).startsWith("player,4500,5000,250,"), "aspect ratio");
         mc.entityRenderer.fov = 60;
@@ -59,6 +63,42 @@ public final class VisibleHudTest {
         check(mc.frame(hud, NAMES).startsWith("player,5000,5000,"), "pitch");
         mc.local.rotationPitch = Float.NaN;
         check(mc.frame(hud, NAMES).isEmpty(), "invalid camera");
+    }
+
+    private static void testDiagnostics(VisibleHud hud) {
+        Game mc = new Game();
+        check(mc.frame(hud, BOXES).isEmpty() && "ok".equals(hud.status()), "empty scene");
+        mc.gameSettings.thirdPersonView = 2;
+        check(mc.frame(hud, BOXES | PING).startsWith("ping,") && "camera".equals(hud.status()),
+                "third person reported independently of ping");
+        mc.gameSettings.thirdPersonView = 0;
+        mc.entityRenderer.fov = Float.NaN;
+        check(mc.frame(hud, BOXES).isEmpty() && "projection".equals(hud.status()), "bad projection");
+        mc.entityRenderer.fov = 90;
+        Player broken = new Player() {
+            @Override boolean isEntityAlive() { throw new IllegalStateException("stale"); }
+        };
+        mc.theWorld.loadedEntityList.add(broken);
+        mc.theWorld.loadedEntityList.add(new Player());
+        check(mc.frame(hud, BOXES).startsWith("player,") && "entities".equals(hud.status()),
+                "bad entity must not drop later entries");
+        mc.theWorld.loadedEntityList.clear();
+        Player visible = new Player();
+        for (int i = 0; i < 1050; i++) mc.theWorld.loadedEntityList.add(new Entity());
+        mc.theWorld.loadedEntityList.add(visible);
+        mc.theWorld.playerEntities.add(visible);
+        check(mc.frame(hud, BOXES).startsWith("player,") && "ok".equals(hud.status()),
+                "players behind many unrelated decorations");
+        mc.renderGlobal = null;
+        check(mc.frame(hud, BOXES | CHESTS).startsWith("player,") && "blocks".equals(hud.status()),
+                "invalid render list independent of players");
+        mc.local.held = new Stack();
+        mc.local.held.item = null;
+        check(mc.frame(hud, BOXES | PATH).startsWith("player,") && "path".equals(hud.status()),
+                "invalid stack independent of players");
+        mc.local.held = null;
+        check(mc.frame(hud, BOXES | PATH).startsWith("player,") && "ok".equals(hud.status()),
+                "status must reset each frame");
     }
 
     private static void testVisibility(VisibleHud hud) {
@@ -97,7 +137,7 @@ public final class VisibleHudTest {
         enemy.renderDistance = 64;
         enemy.sneaking = true;
         check(mc.frame(hud, NAMES).isEmpty(), "sneak name");
-        check(mc.frame(hud, NAMES | BOXES).endsWith(",\n"), "no label on sneaking player");
+        check(mc.frame(hud, NAMES | BOXES).endsWith(",,100\n"), "no label on sneaking player");
         enemy.sneaking = false;
         enemy.renderName = false;
         check(mc.frame(hud, NAMES).isEmpty(), "name hidden");
@@ -116,12 +156,12 @@ public final class VisibleHudTest {
         mc.theWorld.loadedEntityList.add(item);
         mc.theWorld.loadedEntityList.add(arrow);
         mc.theWorld.loadedEntityList.add(new Entity());
-        check(mc.frame(hud, ITEMS).equals("item,5000,5000,500,1000,RedDye\n"), "item");
+        check(mc.frame(hud, ITEMS).equals("item,5000,5000,500,1000,RedDye,100\n"), "item");
         check(mc.frame(hud, ALERTS).isEmpty(), "resting");
         arrow.motionZ = 1;
         check(mc.frame(hud, ALERTS).isEmpty(), "outgoing");
         arrow.motionZ = -1;
-        check(mc.frame(hud, ALERTS).startsWith("projectile,"), "incoming");
+        check(mc.frame(hud, ALERTS).equals("projectile,5000,5000,500,1000,Incoming,100\n"), "incoming");
         arrow.motionX = 1;
         check(mc.frame(hud, ALERTS).isEmpty(), "will pass to the side");
         mc.theWorld.wall = 3;
@@ -157,7 +197,7 @@ public final class VisibleHudTest {
         mc.theWorld.trace = hit;
         check(mc.frame(hud, BLOCKS).isEmpty(), "no crosshair hit");
         mc.objectMouseOver = hit;
-        check(mc.frame(hud, BLOCKS).equals("block,5000,5000,1429,1429,Stone  3.5 m\n"), "block under cursor");
+        check(mc.frame(hud, BLOCKS).equals("block,5000,5000,1429,1429,Stone,35\n"), "block under cursor");
         hit.typeOfHit = Kind.ENTITY;
         check(mc.frame(hud, BLOCKS).isEmpty(), "not a block hit");
         hit.typeOfHit = Kind.BLOCK;
@@ -185,7 +225,7 @@ public final class VisibleHudTest {
         InfoChunk info = new InfoChunk();
         mc.renderGlobal.renderInfos.add(info);
         info.renderChunk.data.tiles.add(tile);
-        check(mc.frame(hud, CHESTS).equals("chest,5000,5000,972,972,Chest  4.5 m\n"), "visible chest");
+        check(mc.frame(hud, CHESTS).equals("chest,5000,5000,972,972,Chest,45\n"), "visible chest");
         mc.objectMouseOver = world.trace;
         check(mc.frame(hud, BLOCKS | CHESTS).split("\n").length == 1, "duplicate crosshair label");
         int confirmed = world.lookups;
@@ -223,12 +263,40 @@ public final class VisibleHudTest {
         check(lines.length == 48 && lines[0].startsWith("ping,"), "row budget");
         for (String line : lines) {
             String[] parts = line.split(",");
-            check(parts.length == 6, "format");
+            check(parts.length == ("ping".equals(parts[0]) ? 6 : 7), "format");
             for (int i = 1; i <= 4; i++) {
                 int v = Integer.parseInt(parts[i]);
                 check(v >= 0 && v <= 10000, "normalized range");
             }
         }
+    }
+
+    private static void testPublication() {
+        Game mc = new Game();
+        List<String> sent = new ArrayList<>();
+        LocalModules modules = new LocalModules(Game.class, Local.class, Settings.class, (context, bytes) -> {
+            check(context == 23 && bytes.length <= 4096, "JNI envelope");
+            String text = new String(bytes, StandardCharsets.US_ASCII);
+            sent.add(text.substring(text.indexOf('\n') + 1));
+            if (sent.size() == 1) return -3;
+            if (sent.size() == 2) throw new IllegalStateException("temporary write failure");
+            return 0;
+        });
+        for (int i = 0; i < 5; i++) {
+            if (i == 3) mc.theWorld.loadedEntityList.add(new Player());
+            modules.tick(23, i * 50L, mc, mc.theWorld, mc.local, mc.gameSettings, null, null, BOXES,
+                    i != 4, false, false, false, 1000, 100);
+        }
+        check(sent.size() == 5, "temporary publication failure must not disarm the HUD");
+        check(sent.get(2).equals("status,0,0,0,0,ok\n"), "empty scene heartbeat");
+        check(sent.get(3).equals("status,0,0,0,0,ok\nplayer,5000,5000,500,1000,Player,100\n"),
+                "live frame protocol");
+        check(sent.get(4).isEmpty(), "suspending the HUD clears old rows");
+        StringBuilder rowData = new StringBuilder();
+        while (rowData.length() < 6000) rowData.append(sent.get(3));
+        byte[] packet = LocalModules.packet(1234, rowData.toString());
+        check(packet.length <= 4096 && packet.length > 4000 && packet[packet.length - 1] == '\n',
+                "JNI boundary must retain complete records");
     }
 
     static class Entity {
@@ -309,6 +377,7 @@ public final class VisibleHudTest {
     }
     static class World {
         List<Entity> loadedEntityList = new ArrayList<>();
+        List<Player> playerEntities = new ArrayList<>();
         double wall = Double.POSITIVE_INFINITY;
         State state = new State();
         Hit trace;

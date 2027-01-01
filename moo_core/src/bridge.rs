@@ -23,6 +23,7 @@ pub(crate) struct Features {
     pub sprint: bool,
     pub no_jump_delay: bool,
     pub paused: bool,
+    pub visual_status: bool,
     pub modules: Option<u32>,
 }
 
@@ -89,11 +90,12 @@ fn capabilities(text: &str, expected_pid: u32, now_ms: u64) -> Option<Features> 
     };
     let features = match (protocol, movement) {
         (Some("2"), None) if modules.is_none() => Features::default(),
-        (Some(version @ ("3" | "4")), Some(flags @ 0..=3))
-            if (version == "4") == modules.is_some() =>
+        (Some(version @ ("3" | "4" | "5")), Some(flags @ 0..=3))
+            if (version != "3") == modules.is_some() =>
         {
             Features {
                 modules,
+                visual_status: version == "5",
                 silent: true,
                 sprint: flags & 1 != 0,
                 no_jump_delay: flags & 2 != 0,
@@ -345,6 +347,7 @@ mod tests {
                 no_jump_delay: false,
                 paused: false,
                 modules: None,
+                visual_status: false,
             })
         );
         let v4 = v3.replace("protocol=3", "protocol=4\nmodules=67108865");
@@ -360,6 +363,10 @@ mod tests {
         ] {
             assert!(capabilities(&bad, 1234, 10001).is_none());
         }
+        let v5 = v4.replace("protocol=4", "protocol=5");
+        assert!(capabilities(&v5, 1234, 10001).unwrap().visual_status);
+        assert!(!capabilities(&v4, 1234, 10001).unwrap().visual_status);
+        assert!(capabilities(&v5.replace("modules=67108865\n", ""), 1234, 10001).is_none());
         let paused = v3.replace("state=ready", "state=paused");
         assert!(capabilities(&paused, 1234, 10001).unwrap().paused);
         assert!(capabilities(&paused, 1234, 21001).is_none());

@@ -9,12 +9,11 @@ final class VisualSettings {
     static final int FULLBRIGHT = 1;
     static final int NO_HURT_CAM = 2;
     static final int ANTI_DEBUFF = 64;
-    private static final float BRIGHT_GAMMA = 10.0f;
 
     private Field gamma;
     private Nausea nausea;
     private Object owner;
-    private float previous;
+    private float previous, applied;
 
     VisualSettings(Class<?> minecraft, Class<?> player, Class<?> settings) {
         gamma = setting(settings, float.class, "gammaSetting", "aJ");
@@ -32,40 +31,55 @@ final class VisualSettings {
     }
 
     void tick(Object minecraft, Object player, Object settings, int enabled) {
-        if (minecraft != null && player != null && nausea != null && (enabled & ANTI_DEBUFF) != 0) {
+        tick(minecraft, player, settings, enabled, 1000, 100);
+    }
+
+    void tick(Object minecraft, Object player, Object settings, int enabled, int brightness, int reduction) {
+        if (nausea != null) {
             try {
-                nausea.reduce(player);
+                if (minecraft == null || player == null || (enabled & ANTI_DEBUFF) == 0) nausea.restore();
+                else nausea.reduce(player, (100 - Math.max(10, Math.min(100, reduction))) / 100f);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                nausea.restore();
                 nausea = null;
             }
         }
-        if (owner != settings) release();
+        if (owner != settings) restoreGamma();
         if (gamma == null) return;
         if ((enabled & FULLBRIGHT) == 0 || minecraft == null || player == null
                 || !gamma.getDeclaringClass().isInstance(settings)) {
-            release();
+            restoreGamma();
             return;
         }
         try {
+            float desired = Math.max(100, Math.min(1000, brightness)) / 100f;
             float current = gamma.getFloat(settings);
-            if (current == BRIGHT_GAMMA) return;
-            // The slider or another controller may have changed the value.
-            // Remember the latest preference, including custom gamma ranges.
-            owner = null;
-            if (!Float.isFinite(current) || current > BRIGHT_GAMMA) return;
-            previous = current;
-            gamma.setFloat(settings, BRIGHT_GAMMA);
+            if (owner == null || current != applied) {
+                // Remember slider changes independently of our own updates.
+                owner = null;
+                if (!Float.isFinite(current) || current >= desired) return;
+                previous = current;
+            }
+            desired = Math.max(previous, desired);
+            if (current == desired) return;
+            gamma.setFloat(settings, desired);
+            applied = desired;
             owner = settings;
         } catch (IllegalAccessException | RuntimeException | LinkageError unavailable) {
-            release();
+            restoreGamma();
             gamma = null;
         }
     }
 
     void release() {
+        restoreGamma();
+        if (nausea != null) nausea.restore();
+    }
+
+    private void restoreGamma() {
         if (owner == null) return;
         try {
-            if (gamma.getFloat(owner) == BRIGHT_GAMMA) {
+            if (gamma.getFloat(owner) == applied) {
                 gamma.setFloat(owner, previous);
             }
         } catch (IllegalAccessException | RuntimeException | LinkageError unavailable) {
@@ -99,6 +113,8 @@ final class VisualSettings {
     private static final class Nausea {
         private final Field intensity, previous, inPortal, confusion;
         private final Method active;
+        private Object owner;
+        private float originalNow, originalLast, appliedNow, appliedLast;
 
         Nausea(Class<?> player) throws ReflectiveOperationException {
             intensity = setting(player, float.class, "timeInPortal", "bH");
@@ -129,19 +145,48 @@ final class VisualSettings {
             throw new NoSuchMethodException("No potion check");
         }
 
-        void reduce(Object player) throws ReflectiveOperationException {
-            if (inPortal.getBoolean(player)) return;
+        void reduce(Object player, float scale) throws ReflectiveOperationException {
+            if (owner != player) restore();
+            if (inPortal.getBoolean(player) || !(Boolean) active.invoke(player, confusion.get(null))) {
+                restore();
+                return;
+            }
             float now = intensity.getFloat(player);
             float last = previous.getFloat(player);
-            if (!(now > 0 && now <= 1 && last >= 0 && last <= now)) return;
-            // Vanilla also drives these samples when the player enters a portal.
-            // Skip its larger step even when it has already reset the inPortal flag.
-            if (Math.abs(now - Math.min(1f, last + 1f / 150f)) > 0.00001f) return;
-            if (!(Boolean) active.invoke(player, confusion.get(null))) return;
-            // Leave the potion and its duration alone. Vanilla resumes its own
-            // transition on the next tick when the module is disabled.
-            previous.setFloat(player, 0f);
-            intensity.setFloat(player, 0f);
+            if (owner == null || now != appliedNow || last != appliedLast) {
+                // Only the vanilla nausea increment is eligible. A portal drives
+                // these same samples with a larger step.
+                if (!(now > 0 && now <= 1 && last >= 0 && last <= now)
+                        || Math.abs(now - Math.min(1f, last + 1f / 150f)) > 0.00001f) {
+                    owner = null;
+                    return;
+                }
+                // Minecraft advanced from our reduced sample. Reconstruct the
+                // original ramp before scaling, including a skipped game tick.
+                float offset = owner != null && last >= appliedNow && last - appliedNow < 0.05f
+                        ? originalNow - appliedNow : 0;
+                originalNow = Math.min(1, now + offset);
+                originalLast = Math.min(1, last + offset);
+            }
+            appliedNow = originalNow * scale;
+            appliedLast = originalLast * scale;
+            owner = player;
+            previous.setFloat(player, appliedLast);
+            intensity.setFloat(player, appliedNow);
+        }
+
+        void restore() {
+            if (owner == null) return;
+            try {
+                if (intensity.getFloat(owner) == appliedNow && previous.getFloat(owner) == appliedLast) {
+                    previous.setFloat(owner, originalLast);
+                    intensity.setFloat(owner, originalNow);
+                }
+            } catch (IllegalAccessException | RuntimeException | LinkageError unavailable) {
+                // Discard a stale world reference.
+            } finally {
+                owner = null;
+            }
         }
     }
 }

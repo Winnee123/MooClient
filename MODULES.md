@@ -53,19 +53,25 @@ Usa el perfil 1.8.9 estándar sin Forge. Pulsa el interruptor para activar una f
 
 ## Vista y HUD
 
+Abre el menú con **Shift derecho** y haz **clic derecho sobre el nombre o el interruptor**. El interruptor activa el módulo y los ajustes se pueden editar aunque esté apagado. Los cambios se guardan al soltar el deslizador o al elegir una opción. La vista previa de las ventanas amplias usa datos de ejemplo. Cierra el menú para ver los marcadores reales en primera persona.
+
+Para comprobar el dibujo sin esperar a otro jugador, activa **Block ESP** y apunta a un bloque cercano. Si aparece `visuals · switch to first person`, cambia a primera persona. Si aparece `visuals · no frames from game`, el HUD lleva más de un segundo y medio sin recibir datos. Comprueba que abriste el EXE actualizado y que el perfil cargó el agente nuevo. El aviso de cámara, entidades o bloques identifica qué parte falló. Una escena vacía también envía una señal válida.
+
 | Entrada | Función |
 | --- | --- |
-| Fullbright | Sube el brillo temporalmente y lo restaura al abrir una pantalla, perder foco o desactivarlo. Un guardado externo durante su uso podría conservar el valor temporal. |
-| Anti Debuff | Reduce la distorsión por náuseas sin retirar el efecto. |
-| Name Tags | Muestra nombres visibles. Respeta las restricciones de nombre y el agachado. |
-| Player ESP | Enmarca jugadores visibles. |
-| Pointers | Marca un punto bajo cada jugador visible. |
-| Item ESP | Señala objetos visibles en el suelo. |
-| Indicators | Marca proyectiles visibles que se aproximan. |
-| Trajectories | Estima el recorrido del arco tensado, huevos, bolas de nieve y perlas hasta un obstáculo. No calcula agua ni impactos contra entidades. |
+| Fullbright | Ajusta el brillo entre 100 % y 1000 %. Sube el brillo temporalmente y lo restaura al abrir una pantalla, perder foco o desactivarlo. Un guardado externo durante su uso podría conservar el valor temporal. |
+| Anti Debuff | Reduce entre el 10 % y el 100 % de la distorsión por náuseas sin retirar el efecto. |
+| Name Tags | Ajusta tamaño del texto, fondo, color, alcance y distancia. Respeta las restricciones de nombre y el agachado. |
+| Player ESP | Enmarca jugadores visibles. Permite elegir caja completa o esquinas, grosor, alcance y color. |
+| Pointers | Muestra una flecha o un punto bajo cada jugador visible. Ajusta tamaño, alcance y color. |
+| Item ESP | Señala objetos visibles en el suelo. Puedes mostrar caja, texto o ambos y ajustar distancia, alcance, color y grosor. |
+| Indicators | Marca proyectiles visibles que se aproximan con un aviso opcional, tamaño, alcance y color. |
+| Trajectories | Elige puntos o línea, tamaño y color. Estima el recorrido del arco tensado, huevos, bolas de nieve y perlas hasta un obstáculo. No calcula agua ni impactos contra entidades. |
 | Block ESP | Identifica el bloque bajo la mira y su distancia. |
 | Chest ESP | Marca cofres normales visibles a un máximo de 32 bloques. Comprueba que la vista alcanza una cara del cofre. No lee su contenido. |
 | Ping Fix | Muestra la última latencia de la lista de jugadores cuando está disponible. No modifica la conexión. |
+
+En **Block ESP** y **Chest ESP** puedes elegir caja, etiqueta o ambas, ocultar la distancia y ajustar grosor y color. **Chest ESP** añade un alcance ajustable. El primer color de la paleta sigue el acento del HUD. **Mod Overlay** permite ordenar la lista, limitar sus filas, elegir color e incluir los elementos del HUD. **Notifications** permite ajustar duración y color. **Ping Fix** se puede colocar a la izquierda, en el centro o a la derecha.
 
 Los marcadores se calculan en primera persona con un límite de 48 registros por actualización. El balanceo, el efecto de daño y los shaders pueden desplazar la proyección. Las etiquetas se comparten en memoria local y se ocultan cuando el fotograma supera 300 ms.
 

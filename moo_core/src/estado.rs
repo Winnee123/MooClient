@@ -28,6 +28,7 @@ const SLIDER_CPS: u8 = 3;
 const SLIDER_CPS_MAX: u8 = 4;
 const SLIDER_AIM_BASE: u8 = 5;
 const SLIDER_JUMP_RESET_BASE: u8 = SLIDER_AIM_BASE + RANGOS_AIM.len() as u8;
+const SLIDER_VISUAL_BASE: u8 = SLIDER_JUMP_RESET_BASE + RANGOS_JUMP_RESET.len() as u8;
 const DURACION_ARO: Duration = Duration::from_millis(200);
 
 pub struct Estado {
@@ -356,6 +357,22 @@ pub fn clic_abajo(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> EfectoClic
             actualizar_slider(st, SLIDER_JUMP_RESET_BASE + i as u8, &lp, x);
         }
         Some(Hover::JumpResetSlider(_)) => {}
+        Some(Hover::Visual(i)) => {
+            let Some(indice) = st.modulo_seleccionado else {
+                return efecto;
+            };
+            let id = crate::modules::MODULOS[indice].id;
+            let Some(&op) = crate::visuales::opciones(id).get(i) else {
+                return efecto;
+            };
+            let canal = SLIDER_VISUAL_BASE + i as u8;
+            if matches!(op.tipo, crate::visuales::Control::Barra(..)) {
+                st.slider = Some(canal);
+                actualizar_slider(st, canal, &lp, x);
+            } else {
+                efecto.guardar = actualizar_slider(st, canal, &lp, x);
+            }
+        }
         Some(Hover::Modulo(indice)) => {
             let modulo = &crate::modules::MODULOS[indice];
             if modulo.id == "gui" {
@@ -401,7 +418,12 @@ pub fn clic_derecho(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> bool {
     };
     let id = crate::modules::MODULOS[indice].id;
     if id == "gui" {
-        return false;
+        st.pestana = Categoria::Hud;
+        st.hover = None;
+        st.scroll = 0;
+        st.scroll_lista = 0;
+        st.ritmo = false;
+        return true;
     }
     st.cursor = (x, y);
     st.capturando_tecla_auto_clicker = false;
@@ -419,6 +441,26 @@ pub fn clic_derecho(st: &mut Estado, w: i32, h: i32, x: i32, y: i32) -> bool {
 }
 
 fn actualizar_slider(st: &mut Estado, canal: u8, lp: &crate::panel::PanelLayout, x: i32) -> bool {
+    if canal >= SLIDER_VISUAL_BASE {
+        let i = (canal - SLIDER_VISUAL_BASE) as usize;
+        let Some(indice) = st.modulo_seleccionado else {
+            return false;
+        };
+        let id = crate::modules::MODULOS[indice].id;
+        let Some(&op) = crate::visuales::opciones(id).get(i) else {
+            return false;
+        };
+        let mp = layout_modulos_pagina(lp, st.pestana, st.scroll, Some(indice), &st.config, false);
+        let Some(&fila) = mp.visuales.get(i) else {
+            return false;
+        };
+        let valor = if matches!(op.tipo, crate::visuales::Control::Switch) {
+            u32::from(!st.config.visuales.on(id, op.clave))
+        } else {
+            op.valor_x(fila, x)
+        };
+        return st.config.visuales.set(id, op, valor);
+    }
     if canal >= SLIDER_JUMP_RESET_BASE {
         let indice = (canal - SLIDER_JUMP_RESET_BASE) as usize;
         let Some(&(minimo, maximo)) = RANGOS_JUMP_RESET.get(indice) else {
@@ -892,6 +934,7 @@ mod tests {
                 no_jump_delay: true,
                 paused: false,
                 modules: None,
+                visual_status: false,
             }
         )));
         assert!(clic_abajo(&mut st, w, h, x, y).guardar);

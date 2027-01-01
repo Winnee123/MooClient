@@ -65,10 +65,11 @@ pub struct HudLayout {
 /// Solo elementos del HUD y módulos activos.
 pub fn elementos_arraylist(cfg: &Config) -> Vec<String> {
     let mut items = Vec::new();
-    if cfg.watermark {
+    let incluir = cfg.visuales.on("mod_overlay", "hud");
+    if incluir && cfg.watermark {
         items.push("watermark".to_string());
     }
-    if cfg.keystrokes {
+    if incluir && cfg.keystrokes {
         items.push("keystrokes".to_string());
     }
     for (i, modulo) in MODULOS.iter().enumerate() {
@@ -76,6 +77,10 @@ pub fn elementos_arraylist(cfg: &Config) -> Vec<String> {
             items.push(modulo.nombre.to_string());
         }
     }
+    if cfg.visuales.on("mod_overlay", "order") {
+        items.sort_unstable();
+    }
+    items.truncate(cfg.visuales.get("mod_overlay", "limit") as usize);
     items
 }
 
@@ -301,14 +306,7 @@ unsafe fn dibujar_arraylist(
         let fila = Caja::nueva(caja.l, y, caja.r, y + ALTO_ITEM_ARRAYLIST);
         unsafe {
             pintar_relleno(hdc, fila, 8, tema.fondo, tema.borde_suave, 1);
-            pintar_circulo(
-                hdc,
-                fila.l + 12,
-                fila.t + 12,
-                3,
-                rgb(234, 157, 181),
-                rgb(234, 157, 181),
-            );
+            pintar_circulo(hdc, fila.l + 12, fila.t + 12, 3, tema.acento, tema.acento);
             let linea = Caja::nueva(fila.r - 3, fila.t + 5, fila.r - 1, fila.b - 5);
             pintar_relleno(hdc, linea, 1, tema.acento, tema.acento, 1);
             escribir(
@@ -418,7 +416,9 @@ pub unsafe fn pintar_hud(
         unsafe { dibujar_watermark(hdc, layout.watermark, &tema, fuentes) };
     }
     if cfg.arraylist && se_ve(layout.arraylist) {
-        unsafe { dibujar_arraylist(hdc, layout.arraylist, &layout.items, &tema, fuentes) };
+        let mut lista = tema;
+        lista.acento = cfg.visuales.color("mod_overlay", tema.acento);
+        unsafe { dibujar_arraylist(hdc, layout.arraylist, &layout.items, &lista, fuentes) };
     }
     if cfg.keystrokes && se_ve(layout.keystrokes) {
         unsafe { dibujar_keystrokes(hdc, layout.keystrokes, &tema, fuentes, cps) };
@@ -432,7 +432,9 @@ pub unsafe fn pintar_hud(
         (editable && panel.is_none() && cfg.activo("notifications")).then_some("notifications")
     }) {
         if se_ve(layout.aviso) {
-            unsafe { etiqueta(hdc, layout.aviso, label, &tema) };
+            let mut notificacion = tema;
+            notificacion.texto = cfg.visuales.color("notifications", tema.acento);
+            unsafe { etiqueta(hdc, layout.aviso, label, &notificacion) };
         }
     }
 
@@ -467,6 +469,40 @@ pub unsafe fn pintar_hud(
             let grosor = if resaltado { 2 } else { 1 };
             unsafe { contorno(hdc, caja, color, grosor) };
         }
+    }
+}
+
+pub unsafe fn vista_previa(hdc: HDC, c: Caja, cfg: &Config, id: &str) {
+    let mut t = tema(cfg.acento);
+    let centro = (c.t + c.b) / 2;
+    if id == "notifications" {
+        t.texto = cfg.visuales.color(id, t.acento);
+        etiqueta(
+            hdc,
+            Caja::nueva(c.l + 8, centro - 17, c.r - 8, centro + 17),
+            "fullbright · enabled",
+            &t,
+        );
+    } else {
+        t.acento = cfg.visuales.color(id, t.acento);
+        let mut rows = if cfg.visuales.on(id, "hud") {
+            vec!["watermark".to_string()]
+        } else {
+            Vec::new()
+        };
+        rows.extend(["player esp".to_owned(), "fullbright".to_owned()]);
+        if cfg.visuales.on(id, "order") {
+            rows.sort_unstable();
+        }
+        rows.truncate(cfg.visuales.get(id, "limit") as usize);
+        let y = centro - rows.len() as i32 * 13;
+        dibujar_arraylist(
+            hdc,
+            Caja::nueva(c.l + 14, y, c.r - 14, c.b),
+            &rows,
+            &t,
+            fuentes_hud(),
+        );
     }
 }
 

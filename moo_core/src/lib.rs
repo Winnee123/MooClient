@@ -17,6 +17,7 @@ mod pintar_panel;
 mod slinky;
 mod ventana;
 pub mod visible;
+mod visuales;
 
 use auto_clicker::{emitir_clic, AutoClicker, TipoClic};
 use config::{ActivacionAutoClicker, Config};
@@ -249,6 +250,7 @@ struct App {
     st: Estado,
     session: bridge::HudSession,
     scene: visible::Screen,
+    salud_visual: visuales::Monitor,
     game_pid: Option<u32>,
     conoce_estado_juego: bool,
     dir: PathBuf,
@@ -272,6 +274,7 @@ impl Default for App {
             st,
             session: bridge::HudSession::default(),
             scene: visible::Screen::default(),
+            salud_visual: visuales::Monitor::default(),
             game_pid: None,
             conoce_estado_juego: false,
             dir,
@@ -310,7 +313,7 @@ impl App {
                     &st.config,
                     st.ritmo,
                 );
-                if mp.medallon.ancho() > 0 {
+                if mp.medallon.ancho() > 0 && visuales::opciones(MODULOS[i].id).is_empty() {
                     cow::medallon(
                         ui,
                         mp.medallon,
@@ -324,7 +327,13 @@ impl App {
     }
 
     fn avisar(&mut self, texto: impl Into<String>) {
-        self.aviso = Some((texto.into(), Instant::now() + Duration::from_millis(2600)));
+        self.aviso = Some((
+            texto.into(),
+            Instant::now()
+                + Duration::from_secs(
+                    self.st.config.visuales.get("notifications", "duration") as u64
+                ),
+        ));
     }
     fn guardar(&mut self) {
         let mut preferencias = self.st.config.clone();
@@ -357,6 +366,7 @@ impl App {
     fn ocultar(&mut self) {
         let _ = self.session.stop();
         self.scene = visible::Screen::default();
+        self.salud_visual = visuales::Monitor::default();
         modules::actualizar_puente(None);
         if soltar(&mut self.st) {
             self.guardar();
@@ -503,6 +513,13 @@ impl App {
             0
         };
         pintar |= self.scene.update(pid, permisos, ahora);
+        if let Some(mensaje) = self
+            .salud_visual
+            .comprobar(ahora, permisos, self.scene.status())
+        {
+            self.avisar(mensaje);
+            pintar = true;
+        }
         if self
             .session
             .publish(
@@ -618,7 +635,7 @@ impl App {
         SetBkMode(hdc, TRANSPARENT as i32);
         let tema = tema(st.config.acento);
         if !st.menu_abierto && st.visible {
-            self.scene.draw(hdc, w, h, &tema);
+            self.scene.draw(hdc, w, h, &tema, &st.config);
         }
         let solo_hud = st.editando_hud || st.arrastre.is_some();
         if solo_hud {

@@ -25,10 +25,12 @@ final class AgentSettings {
     final int jumpDelayMs;
     final int jumpMaxWaitMs;
     final int jumpChance, jumpAccuracyMin, jumpAccuracyMax;
+    final int fullbrightBrightness, antiDebuffReduction;
 
     private AgentSettings(long permissions, int aimMode,
                           int[] aim, int jumpDelayMs, int jumpMaxWaitMs,
-                          int jumpChance, int jumpAccuracyMin, int jumpAccuracyMax) {
+                          int jumpChance, int jumpAccuracyMin, int jumpAccuracyMax,
+                          int fullbrightBrightness, int antiDebuffReduction) {
         this.aimEnabled = (permissions & 1) != 0;
         this.jumpEnabled = (permissions & 2) != 0;
         this.sprintEnabled = (permissions & 4) != 0;
@@ -41,10 +43,12 @@ final class AgentSettings {
         this.jumpChance = jumpChance;
         this.jumpAccuracyMin = jumpAccuracyMin;
         this.jumpAccuracyMax = jumpAccuracyMax;
+        this.fullbrightBrightness = fullbrightBrightness;
+        this.antiDebuffReduction = antiDebuffReduction;
     }
 
     static AgentSettings disabled() {
-        return new AgentSettings(0, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180, 100, 100, 100);
+        return new AgentSettings(0, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180, 100, 100, 100, 1000, 100);
     }
 
     static AgentSettings parse(String text, long permissions) {
@@ -79,7 +83,9 @@ final class AgentSettings {
         int min = number(values, "jump_reset_accuracy_min_pct", 100, 0, max);
         // Saved mod_* flags from old launchers must never arm the bridge.
         return new AgentSettings(permissions, mode, settings, delay, maxWait,
-                chance, Math.min(min, max), max);
+                chance, Math.min(min, max), max,
+                number(values, "visual_fullbright_brightness", 1000, 100, 1000),
+                number(values, "visual_anti_debuff_reduction", 100, 10, 100));
     }
 
     boolean sameAimConfiguration(AgentSettings other) {

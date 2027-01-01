@@ -964,6 +964,11 @@ unsafe fn pintar_detalle(
                 tema,
             ),
             "jump_reset" => {}
+            _ if !mp.visuales.is_empty() => {
+                if grande {
+                    vista_previa_visual(hdc, mp, m, cfg, tema, f);
+                }
+            }
             _ => {
                 let texto = if disponible || m.id == "no_hurt_cam" {
                     m.descripcion
@@ -997,7 +1002,9 @@ unsafe fn pintar_detalle(
             return;
         }
         IntersectClipRect(hdc, a.l, a.t, a.r, a.b);
-        if m.id == "auto_clicker" {
+        if !mp.visuales.is_empty() {
+            pintar_ajustes_visuales(hdc, mp, m.id, st, tema, f);
+        } else if m.id == "auto_clicker" {
             pintar_ajustes_clic(hdc, mp, st, tema, f);
         } else if m.id == "jump_reset" {
             plano(hdc, mp.jump_reset_accuracy, 10, tema.fondo2);
@@ -1063,6 +1070,184 @@ unsafe fn pintar_detalle(
         }
         RestoreDC(hdc, clip);
         pintar_scrollbar(hdc, a, mp.max_scroll, st.scroll, tema);
+    }
+}
+
+unsafe fn vista_previa_visual(
+    hdc: HDC,
+    mp: &ModulosPagina,
+    m: &crate::modules::Modulo,
+    cfg: &Config,
+    tema: &Tema,
+    f: &FuentesPanel,
+) {
+    use windows_sys::Win32::Graphics::Gdi::{ModifyWorldTransform, MWT_LEFTMULTIPLY};
+    let r = mp.resumen;
+    let id = m.id;
+    let c = Caja::nueva(r.l + 2, r.t + 68, r.r - 2, (r.b - 60).min(r.t + 266));
+    let visual = crate::grafico::tema(cfg.acento);
+    let ajuste = matches!(id, "fullbright" | "anti_debuff");
+    escribir(
+        hdc,
+        if ajuste { "intensity" } else { "preview" },
+        Caja::nueva(c.l, c.t - 29, c.r, c.t - 4),
+        f.mini,
+        tema.texto_dim,
+        DT_LEFT,
+    );
+    pintar_relleno(hdc, c, 12, rgb(29, 28, 36), tema.borde_suave, 1);
+    if ajuste {
+        let op = crate::visuales::opciones(id)[0];
+        let v = cfg.visuales.get(id, op.clave);
+        escribir(
+            hdc,
+            &format!("{v}%"),
+            c,
+            f.valor,
+            tema.acento_claro,
+            DT_CENTER,
+        );
+    } else if matches!(id, "notifications" | "mod_overlay") {
+        crate::hud::vista_previa(hdc, c, cfg, id);
+    } else {
+        let saved = SaveDC(hdc);
+        if saved != 0 {
+            SetGraphicsMode(hdc, GM_ADVANCED);
+            IntersectClipRect(hdc, c.l + 2, c.t + 2, c.r - 2, c.b - 2);
+            let xform = XFORM {
+                eM11: 1.0,
+                eM22: 1.0,
+                eDx: c.l as f32,
+                eDy: c.t as f32,
+                ..Default::default()
+            };
+            if ModifyWorldTransform(hdc, &xform, MWT_LEFTMULTIPLY) != 0 {
+                let (w, h) = (c.ancho(), c.alto());
+                // Sparse guide marks keep the sample distinct from live game data.
+                for y in (12..h).step_by(20) {
+                    for x in (12..w).step_by(20) {
+                        plano(hdc, Caja::nueva(x, y, x + 1, y + 1), 0, rgb(65, 62, 76));
+                    }
+                }
+                crate::visible::Screen::preview(id).draw(hdc, w, h, &visual, cfg);
+            }
+            RestoreDC(hdc, saved);
+        }
+    }
+    let mut rect = Caja::nueva(c.l, c.b + 10, c.r, r.b).rect();
+    let old = SelectObject(hdc, f.sub);
+    SetTextColor(hdc, tema.texto_dim);
+    DrawTextW(
+        hdc,
+        crate::grafico::a_utf16(m.descripcion).as_ptr(),
+        -1,
+        &mut rect,
+        DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+    );
+    SelectObject(hdc, old);
+}
+
+unsafe fn pintar_ajustes_visuales(
+    hdc: HDC,
+    mp: &ModulosPagina,
+    id: &str,
+    st: &Estado,
+    tema: &Tema,
+    f: &FuentesPanel,
+) {
+    use crate::visuales::{opciones, Control};
+    let cfg = &st.config;
+    for (i, (&op, &fila)) in opciones(id).iter().zip(&mp.visuales).enumerate() {
+        let zona = op.zona(fila);
+        let valor = cfg.visuales.get(id, op.clave);
+        let encima = st.hover == Some(Hover::Visual(i));
+        if i > 0 {
+            plano(
+                hdc,
+                Caja::nueva(fila.l, fila.t, fila.r, fila.t + 1),
+                0,
+                tema.borde_suave,
+            );
+        }
+        if let Control::Barra(min, max, unidad) = op.tipo {
+            ajuste_numerico(
+                hdc,
+                zona,
+                op.nombre,
+                &format!("{valor}{unidad}"),
+                fraccion(valor, (min, max)),
+                encima,
+                tema,
+            );
+            continue;
+        }
+        escribir(
+            hdc,
+            op.nombre,
+            Caja::nueva(fila.l, fila.t, zona.l - 4, fila.b),
+            f.fila,
+            tema.texto,
+            DT_LEFT | DT_END_ELLIPSIS,
+        );
+        let hover = encima.then(|| op.valor_x(fila, st.cursor.0) as usize);
+        match op.tipo {
+            Control::Switch => switch_ajuste(hdc, zona, valor != 0, encima, tema),
+            Control::Opciones(nombres) => {
+                let cajas = |i: usize| op.segmento(fila, i as u32);
+                match nombres {
+                    [a, b] => selector(
+                        hdc,
+                        std::array::from_fn(cajas),
+                        [*a, *b],
+                        valor as usize,
+                        hover,
+                        true,
+                        tema,
+                    ),
+                    [a, b, c] => selector(
+                        hdc,
+                        std::array::from_fn(cajas),
+                        [*a, *b, *c],
+                        valor as usize,
+                        hover,
+                        true,
+                        tema,
+                    ),
+                    _ => {}
+                }
+            }
+            Control::Color => {
+                for (j, (color, _)) in PALETA.iter().enumerate() {
+                    let c = op.segmento(fila, j as u32);
+                    let (x, y) = ((c.l + c.r) / 2, (c.t + c.b) / 2);
+                    let radio = (c.ancho() / 2 - 4).clamp(4, 8);
+                    let tono = if j == 0 {
+                        cfg.acento.colorref()
+                    } else {
+                        color.colorref()
+                    };
+                    if valor == j as u32 || hover == Some(j) {
+                        pintar_circulo(
+                            hdc,
+                            x,
+                            y,
+                            radio + 3,
+                            tema.fondo,
+                            if valor == j as u32 {
+                                tema.texto
+                            } else {
+                                tema.texto_dim
+                            },
+                        );
+                    }
+                    pintar_circulo(hdc, x, y, radio, tono, tono);
+                    if j == 0 {
+                        pintar_circulo(hdc, x, y, 2, tema.fondo, tema.fondo);
+                    }
+                }
+            }
+            Control::Barra(..) => unreachable!(),
+        }
     }
 }
 
