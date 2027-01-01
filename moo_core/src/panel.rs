@@ -20,8 +20,14 @@ pub const RANGOS_AIM: [(u32, u32); 6] = [
     (0, AIM_VARIACION_MAX),
 ];
 
-pub const RANGOS_JUMP_RESET: [(u32, u32); 2] =
-    [(0, JUMP_RESET_ESPERA_MAX), (0, JUMP_RESET_ESPERA_MAX)];
+/// Probabilidad, precisión mínima y máxima, retraso y espera límite.
+pub const RANGOS_JUMP_RESET: [(u32, u32); 5] = [
+    (0, 100),
+    (0, 100),
+    (0, 100),
+    (0, JUMP_RESET_ESPERA_MAX),
+    (0, JUMP_RESET_ESPERA_MAX),
+];
 
 pub fn ajuste_aim_visible(modo: ModoAim, indice: usize) -> bool {
     match modo {
@@ -193,7 +199,8 @@ pub struct ModulosPagina {
     pub aim_modos: [Caja; 3],
     /// Solo la pista es interactiva, igual que en los ajustes de CPS.
     pub aim_sliders: [Caja; 6],
-    pub jump_reset_sliders: [Caja; 2],
+    pub jump_reset_sliders: [Caja; RANGOS_JUMP_RESET.len()],
+    pub jump_reset_accuracy: Caja,
     pub cps: Caja,
     pub cps_max: Caja,
     pub activacion_hold: Caja,
@@ -321,7 +328,7 @@ fn layout_detalle(c: Caja, id: &str, cfg: &Config, ritmo: bool, scroll: usize) -
                 .filter(|(i, _)| ajuste_aim_visible(cfg.aim_modo, *i))
                 .count() as i32
         }
-        "jump_reset" => 2,
+        "jump_reset" => RANGOS_JUMP_RESET.len() as i32,
         _ => {
             mp.area_lista = d;
             return mp;
@@ -355,7 +362,13 @@ fn layout_detalle(c: Caja, id: &str, cfg: &Config, ritmo: bool, scroll: usize) -
             mp.aim_sliders[i as usize] = pista(i);
         }
     } else if id == "jump_reset" {
-        mp.jump_reset_sliders = [pista(0), pista(1)];
+        mp.jump_reset_accuracy = Caja::nueva(izq, fila(1), right, fila(3));
+        mp.jump_reset_sliders = std::array::from_fn(|i| {
+            let mut p = pista(i as i32);
+            p.l += 8;
+            p.r -= 8;
+            p
+        });
     } else if ritmo {
         [mp.patron_regular, mp.patron_jitter] = dos_opciones(0);
         mp.randomize = opcion(1, 42);
@@ -863,16 +876,39 @@ mod tests {
         let cfg = Config::default();
         for (w, h) in [(320, 320), (640, 430), (1280, 720)] {
             let lp = layout_panel(w, h);
-            let mp = layout_modulos_pagina(&lp, Categoria::Move, 0, Some(indice), &cfg, false);
-            for (i, pista) in mp.jump_reset_sliders.iter().enumerate() {
-                assert!(pista.ancho() > 0 && pista.alto() >= 22);
-                let (x, y) = ((pista.l + pista.r) / 2, (pista.t + pista.b) / 2);
-                assert!(mp.area_lista.contiene(x, y));
-                assert_eq!(
-                    hit_test_menu(w, h, Categoria::Move, 0, Some(indice), &cfg, false, x, y),
-                    Some(Hover::JumpResetSlider(i))
-                );
+            let pagina = |scroll| {
+                layout_modulos_pagina(&lp, Categoria::Move, scroll, Some(indice), &cfg, false)
+            };
+            let mp = pagina(0);
+            let max = mp.max_scroll;
+            assert_eq!(max > 0, w == 320);
+            let mut visibles = [false; RANGOS_JUMP_RESET.len()];
+            for scroll in (0..=max)
+                .step_by(PASO_MODULO as usize)
+                .chain(std::iter::once(max))
+            {
+                let pagina = pagina(scroll);
+                for (i, pista) in pagina.jump_reset_sliders.iter().enumerate() {
+                    assert!(pista.ancho() >= 100 && pista.alto() >= 22);
+                    assert_eq!(pagina.jump_reset_accuracy.solapa(*pista), i == 1 || i == 2);
+                    let (x, y) = ((pista.l + pista.r) / 2, (pista.t + pista.b) / 2);
+                    let visible = pagina.area_lista.contiene(x, y);
+                    let hit = hit_test_menu(
+                        w,
+                        h,
+                        Categoria::Move,
+                        scroll,
+                        Some(indice),
+                        &cfg,
+                        false,
+                        x,
+                        y,
+                    );
+                    assert_eq!(hit == Some(Hover::JumpResetSlider(i)), visible);
+                    visibles[i] |= visible;
+                }
             }
+            assert!(visibles.into_iter().all(|v| v));
             let x = (mp.interruptor.l + mp.interruptor.r) / 2;
             let y = (mp.interruptor.t + mp.interruptor.b) / 2;
             assert!(!matches!(

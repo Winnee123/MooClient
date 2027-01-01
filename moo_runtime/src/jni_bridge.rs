@@ -258,6 +258,30 @@ fn jump_snapshot(flags: jint, hurt_time: jint) -> Result<(bool, JumpSnapshot), j
     ))
 }
 
+fn jump_settings(
+    delay_ms: jint,
+    max_wait_ms: jint,
+    chance_pct: jint,
+    accuracy_min_pct: jint,
+    accuracy_max_pct: jint,
+) -> Result<JumpSettings, jint> {
+    if delay_ms < 0
+        || max_wait_ms < 0
+        || !(0..=100).contains(&chance_pct)
+        || !(0..=100).contains(&accuracy_max_pct)
+        || !(0..=accuracy_max_pct).contains(&accuracy_min_pct)
+    {
+        return Err(INVALID_INPUT);
+    }
+    Ok(JumpSettings {
+        delay_ms: delay_ms as u64,
+        max_wait_ms: max_wait_ms as u64,
+        chance_pct: chance_pct as u8,
+        accuracy_min_pct: accuracy_min_pct as u8,
+        accuracy_max_pct: accuracy_max_pct as u8,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub extern "system" fn Java_moo_MooNative_jumpTick(
@@ -269,17 +293,25 @@ pub extern "system" fn Java_moo_MooNative_jumpTick(
     hurt_time: jint,
     delay_ms: jint,
     max_wait_ms: jint,
+    chance_pct: jint,
+    accuracy_min_pct: jint,
+    accuracy_max_pct: jint,
 ) -> jint {
     catch_unwind(AssertUnwindSafe(|| {
-        if now_ms < 0 || delay_ms < 0 || max_wait_ms < 0 {
+        if now_ms < 0 {
             return INVALID_INPUT;
         }
         let Ok((enabled, snapshot)) = jump_snapshot(flags, hurt_time) else {
             return INVALID_INPUT;
         };
-        let settings = JumpSettings {
-            delay_ms: delay_ms as u64,
-            max_wait_ms: max_wait_ms as u64,
+        let Ok(settings) = jump_settings(
+            delay_ms,
+            max_wait_ms,
+            chance_pct,
+            accuracy_min_pct,
+            accuracy_max_pct,
+        ) else {
+            return INVALID_INPUT;
         };
         with_runtime(handle, |runtime| {
             runtime
@@ -310,10 +342,7 @@ mod tests {
     #[test]
     fn jump_flags_drive_one_jump_and_respect_delay_and_cancellation() {
         let mut runtime = MooRuntime::default();
-        let settings = JumpSettings {
-            delay_ms: 40,
-            max_wait_ms: 100,
-        };
+        let settings = jump_settings(40, 100, 100, 100, 100).unwrap();
         let active = 0b00_001111;
         let (enabled, clear) = jump_snapshot(active, 0).unwrap();
         assert!(!runtime.jump.tick(clear, enabled, settings, 0));
@@ -333,8 +362,28 @@ mod tests {
 
     #[test]
     fn rejects_invalid_jump_time_and_hurt_counter() {
+        assert!(jump_settings(-1, 100, 100, 100, 100).is_err());
+        assert!(jump_settings(0, -1, 100, 100, 100).is_err());
         assert!(jump_snapshot(0, -1).is_err());
         assert!(jump_snapshot(0, 256).is_err());
         assert!(aim_frame(-1, 0, [0.0; 6]).is_err());
+    }
+
+    #[test]
+    fn jump_percentages_keep_their_order_and_reject_invalid_ranges() {
+        let settings = jump_settings(0, 180, 38, 25, 90).unwrap();
+        assert_eq!(settings.chance_pct, 38);
+        assert_eq!(settings.accuracy_min_pct, 25);
+        assert_eq!(settings.accuracy_max_pct, 90);
+        assert!(jump_settings(0, 180, 0, 0, 100).is_ok());
+        for (chance, min, max) in [
+            (-1, 0, 100),
+            (101, 0, 100),
+            (100, -1, 100),
+            (100, 85, 84),
+            (100, 0, 101),
+        ] {
+            assert_eq!(jump_settings(0, 180, chance, min, max), Err(INVALID_INPUT));
+        }
     }
 }

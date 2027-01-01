@@ -8,7 +8,7 @@ Este crate entrega los motores de Aim Assist y Jump Reset mediante una ABI C y l
 
 `aimTick` recibe el jugador como seis valores `x, y, z, eyeHeight, yaw, pitch`. Cada objetivo ocupa cuatro valores `x, y, z, height`; sus flags indican elegibilidad y visibilidad. La salida `1` indica deltas de cámara. La salida `2` indica rotación absoluta para servidor y requiere una integración distinta antes de habilitar Silent.
 
-`jumpTick` devuelve `1` una vez cuando corresponde pedir un salto. Sus flags representan habilitado, suelo, vida, foco, pantalla abierta, agua, lava, montura y vuelo (bits 0 a 8). Ambos motores requieren un reloj monotónico y snapshots del juego, no solo pruebas con datos ficticios.
+`jumpTick` devuelve `1` una vez cuando corresponde pedir un salto. Sus flags representan habilitado, suelo, vida, foco, pantalla abierta, agua, lava, montura y vuelo (bits 0 a 8). Tras `delayMs` y `maxWaitMs` recibe `chancePct`, `accuracyMinPct` y `accuracyMaxPct` como enteros entre 0 y 100. El mínimo debe ser menor o igual que el máximo. Los valores 100, 100 y 100 conservan el comportamiento anterior. Ambos motores requieren un reloj monotónico.
 
 ## Orden de integración
 

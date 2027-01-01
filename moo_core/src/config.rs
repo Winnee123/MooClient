@@ -226,6 +226,9 @@ pub struct Config {
     pub aim_normal: AjustesAim,
     pub aim_silent: AjustesAim,
     pub aim_human: AjustesAim,
+    pub jump_reset_chance_pct: u32,
+    pub jump_reset_accuracy_min_pct: u32,
+    pub jump_reset_accuracy_max_pct: u32,
     pub jump_reset_delay_ms: u32,
     pub jump_reset_max_wait_ms: u32,
 }
@@ -256,6 +259,9 @@ impl Default for Config {
             aim_normal: AjustesAim::NORMAL,
             aim_silent: AjustesAim::SILENT,
             aim_human: AjustesAim::HUMAN,
+            jump_reset_chance_pct: 100,
+            jump_reset_accuracy_min_pct: 100,
+            jump_reset_accuracy_max_pct: 100,
             jump_reset_delay_ms: 0,
             jump_reset_max_wait_ms: 180,
         }
@@ -390,6 +396,24 @@ impl Config {
             }
             ajustes.limitar();
         }
+        for (clave, campo) in [
+            ("jump_reset_chance_pct", &mut cfg.jump_reset_chance_pct),
+            (
+                "jump_reset_accuracy_min_pct",
+                &mut cfg.jump_reset_accuracy_min_pct,
+            ),
+            (
+                "jump_reset_accuracy_max_pct",
+                &mut cfg.jump_reset_accuracy_max_pct,
+            ),
+        ] {
+            if let Some(v) = leer_entero(texto, clave) {
+                *campo = v.clamp(0, 100) as u32;
+            }
+        }
+        cfg.jump_reset_accuracy_min_pct = cfg
+            .jump_reset_accuracy_min_pct
+            .min(cfg.jump_reset_accuracy_max_pct);
         if let Some(v) = leer_entero(texto, "jump_reset_delay_ms") {
             cfg.jump_reset_delay_ms = v.clamp(0, JUMP_RESET_ESPERA_MAX as i32) as u32;
         }
@@ -497,6 +521,16 @@ impl Config {
                 salida.push_str(&format!("  \"{prefijo}_{sufijo}\": {valor},\n"));
             }
         }
+        let chance = self.jump_reset_chance_pct.min(100);
+        let accuracy_max = self.jump_reset_accuracy_max_pct.min(100);
+        let accuracy_min = self.jump_reset_accuracy_min_pct.min(accuracy_max);
+        salida.push_str(&format!("  \"jump_reset_chance_pct\": {chance},\n"));
+        salida.push_str(&format!(
+            "  \"jump_reset_accuracy_min_pct\": {accuracy_min},\n"
+        ));
+        salida.push_str(&format!(
+            "  \"jump_reset_accuracy_max_pct\": {accuracy_max},\n"
+        ));
         let espera = self.jump_reset_max_wait_ms.min(JUMP_RESET_ESPERA_MAX);
         let retraso = self.jump_reset_delay_ms.min(espera);
         salida.push_str(&format!("  \"jump_reset_delay_ms\": {retraso},\n"));
@@ -667,6 +701,9 @@ mod tests {
                 variacion_pct: 26,
                 ..AjustesAim::HUMAN
             },
+            jump_reset_chance_pct: 80,
+            jump_reset_accuracy_min_pct: 45,
+            jump_reset_accuracy_max_pct: 95,
             jump_reset_delay_ms: 40,
             jump_reset_max_wait_ms: 250,
         };
@@ -693,6 +730,9 @@ mod tests {
         assert!(json.contains("\"aim_silent_fov\": 17"));
         assert!(json.contains("\"aim_human_reaccion\": 145"));
         assert!(json.contains("\"aim_human_variacion\": 26"));
+        assert!(json.contains("\"jump_reset_chance_pct\": 80"));
+        assert!(json.contains("\"jump_reset_accuracy_min_pct\": 45"));
+        assert!(json.contains("\"jump_reset_accuracy_max_pct\": 95"));
         assert!(json.contains("\"jump_reset_delay_ms\": 40"));
         assert!(json.contains("\"jump_reset_max_wait_ms\": 250"));
         assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
@@ -712,8 +752,32 @@ mod tests {
         assert_eq!(parcial.aim_normal, AjustesAim::NORMAL);
         assert_eq!(parcial.aim_silent, AjustesAim::SILENT);
         assert_eq!(parcial.aim_human, AjustesAim::HUMAN);
+        assert_eq!(parcial.jump_reset_chance_pct, 100);
+        assert_eq!(parcial.jump_reset_accuracy_min_pct, 100);
+        assert_eq!(parcial.jump_reset_accuracy_max_pct, 100);
         assert_eq!(parcial.jump_reset_delay_ms, 0);
         assert_eq!(parcial.jump_reset_max_wait_ms, 180);
+    }
+
+    #[test]
+    fn jump_reset_limita_porcentajes_al_leer_y_guardar() {
+        let cfg = Config::parsear(
+            r#"{"jump_reset_chance_pct":-1,"jump_reset_accuracy_min_pct":120,"jump_reset_accuracy_max_pct":65}"#,
+        );
+        assert_eq!(cfg.jump_reset_chance_pct, 0);
+        assert_eq!(cfg.jump_reset_accuracy_min_pct, 65);
+        assert_eq!(cfg.jump_reset_accuracy_max_pct, 65);
+
+        let cfg = Config {
+            jump_reset_chance_pct: 115,
+            jump_reset_accuracy_min_pct: 80,
+            jump_reset_accuracy_max_pct: 30,
+            ..Config::default()
+        };
+        let json: serde_json::Value = serde_json::from_str(&cfg.a_json()).unwrap();
+        assert_eq!(json["jump_reset_chance_pct"], 100);
+        assert_eq!(json["jump_reset_accuracy_min_pct"], 30);
+        assert_eq!(json["jump_reset_accuracy_max_pct"], 30);
     }
 
     #[test]

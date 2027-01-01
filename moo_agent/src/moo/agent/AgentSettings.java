@@ -22,22 +22,27 @@ final class AgentSettings {
     final int[] aim; // fov, range in tenths, yaw, pitch, reaction, variation
     final int jumpDelayMs;
     final int jumpMaxWaitMs;
+    final int jumpChance, jumpAccuracyMin, jumpAccuracyMax;
 
     private AgentSettings(boolean aimEnabled, boolean jumpEnabled, int aimMode,
-                          int[] aim, int jumpDelayMs, int jumpMaxWaitMs) {
+                          int[] aim, int jumpDelayMs, int jumpMaxWaitMs,
+                          int jumpChance, int jumpAccuracyMin, int jumpAccuracyMax) {
         this.aimEnabled = aimEnabled;
         this.jumpEnabled = jumpEnabled;
         this.aimMode = aimMode;
         this.aim = aim;
         this.jumpDelayMs = jumpDelayMs;
         this.jumpMaxWaitMs = jumpMaxWaitMs;
+        this.jumpChance = jumpChance;
+        this.jumpAccuracyMin = jumpAccuracyMin;
+        this.jumpAccuracyMax = jumpAccuracyMax;
     }
 
     static AgentSettings disabled() {
-        return new AgentSettings(false, false, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180);
+        return new AgentSettings(false, false, 0, new int[]{35, 45, 30, 20, 0, 0}, 0, 180, 100, 100, 100);
     }
 
-    static AgentSettings parse(String text) {
+    static AgentSettings parse(String text, int permissions) {
         String trimmed = text.trim();
         if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
             throw new IllegalArgumentException("Expected a configuration object");
@@ -64,26 +69,16 @@ final class AgentSettings {
         };
         int maxWait = number(values, "jump_reset_max_wait_ms", 180, 0, 2000);
         int delay = Math.min(number(values, "jump_reset_delay_ms", 0, 0, 2000), maxWait);
-        return new AgentSettings(
-                bool(values, "mod_aim_assist", false) && !silent,
-                bool(values, "mod_jump_reset", false),
-                mode, settings, delay, maxWait);
+        int chance = number(values, "jump_reset_chance_pct", 100, 0, 100);
+        int max = number(values, "jump_reset_accuracy_max_pct", 100, 0, 100);
+        int min = number(values, "jump_reset_accuracy_min_pct", 100, 0, max);
+        // Saved mod_* flags from old launchers must never arm the bridge.
+        return new AgentSettings((permissions & 1) != 0 && !silent, (permissions & 2) != 0,
+                mode, settings, delay, maxWait, chance, Math.min(min, max), max);
     }
 
     boolean sameAimConfiguration(AgentSettings other) {
         return other != null && aimMode == other.aimMode && Arrays.equals(aim, other.aim);
-    }
-
-    AgentSettings forActiveSession(boolean active) {
-        if (active || (!aimEnabled && !jumpEnabled)) return this;
-        return new AgentSettings(false, false, aimMode, aim, jumpDelayMs, jumpMaxWaitMs);
-    }
-
-    private static boolean bool(Map<String, String> values, String key, boolean fallback) {
-        String value = values.get(key);
-        if ("true".equals(value)) return true;
-        if ("false".equals(value)) return false;
-        return fallback;
     }
 
     private static int number(Map<String, String> values, String key, int fallback,
@@ -100,13 +95,16 @@ final class AgentSettings {
     static final class Watcher {
         private static final int MAX_BYTES = 128 * 1024;
         private static final int MAX_LEASE_BYTES = 256;
-        private static final long MAX_LEASE_AGE_MS = 2000;
+        private static final long MAX_LEASE_AGE_MS = 750;
+        private static final Pattern SESSION = Pattern.compile(
+                "active=1\\r?\\npid=([0-9]+)\\r?\\ngame_pid=([0-9]+)\\r?\\n"
+                + "aim=([01])\\r?\\njump=([01])\\r?\\nupdated_ms=([0-9]+)\\r?\\n?");
         private final Path path;
         private final Path sessionPath;
         private long nextReadMs;
         private String previous;
         private AgentSettings current = disabled();
-        private boolean sessionActive;
+        private int previousPermissions;
 
         private Watcher(Path path, Path sessionPath) {
             this.path = path;
@@ -131,17 +129,18 @@ final class AgentSettings {
             return new Watcher(configPath, leasePath);
         }
 
-        AgentSettings refresh(long nowMs) {
-            if (nowMs >= nextReadMs) {
+        AgentSettings refresh(long nowMs, long gamePid) {
+            int permissions = readSession(sessionPath, System.currentTimeMillis(), gamePid);
+            if (permissions != previousPermissions || nowMs >= nextReadMs) {
                 nextReadMs = nowMs + 100;
                 try {
-                    if (!Files.isRegularFile(path) || Files.size(path) > MAX_BYTES) {
+                    if (permissions == 0 || !Files.isRegularFile(path) || Files.size(path) > MAX_BYTES) {
                         previous = null;
                         current = disabled();
                     } else {
                         String text = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-                        if (!text.equals(previous)) {
-                            current = parse(text);
+                        if (permissions != previousPermissions || !text.equals(previous)) {
+                            current = parse(text, permissions);
                             previous = text;
                         }
                     }
@@ -149,51 +148,33 @@ final class AgentSettings {
                     previous = null;
                     current = disabled();
                 }
-                sessionActive = readSession(sessionPath, System.currentTimeMillis());
+                previousPermissions = permissions;
             }
-            return current.forActiveSession(sessionActive);
+            return current;
         }
 
-        private static boolean readSession(Path path, long nowMs) {
+        private static int readSession(Path path, long nowMs, long gamePid) {
             try {
-                if (!Files.isRegularFile(path) || Files.size(path) > MAX_LEASE_BYTES) return false;
-                return validSession(new String(Files.readAllBytes(path), StandardCharsets.UTF_8), nowMs);
+                if (!Files.isRegularFile(path) || Files.size(path) > MAX_LEASE_BYTES) return 0;
+                return permissions(new String(Files.readAllBytes(path), StandardCharsets.UTF_8), nowMs, gamePid);
             } catch (IOException | RuntimeException invalid) {
-                return false;
+                return 0;
             }
         }
 
-        static boolean validSession(String text, long nowMs) {
-            String active = null;
-            Long pid = null;
-            Long updated = null;
-            for (String line : text.split("\\n")) {
-                String[] entry = line.trim().split("=", -1);
-                if (entry.length != 2) return false;
-                try {
-                    switch (entry[0]) {
-                        case "active":
-                            if (active != null) return false;
-                            active = entry[1];
-                            break;
-                        case "pid":
-                            if (pid != null) return false;
-                            pid = Long.parseLong(entry[1]);
-                            break;
-                        case "updated_ms":
-                            if (updated != null) return false;
-                            updated = Long.parseLong(entry[1]);
-                            break;
-                        default:
-                            return false;
-                    }
-                } catch (NumberFormatException invalid) {
-                    return false;
-                }
+        static int permissions(String text, long nowMs, long gamePid) {
+            Matcher fields = SESSION.matcher(text);
+            if (gamePid <= 0 || !fields.matches()) return 0;
+            try {
+                long owner = Long.parseLong(fields.group(1));
+                long game = Long.parseLong(fields.group(2));
+                long updated = Long.parseLong(fields.group(5));
+                if (owner <= 0 || owner > 0xffff_ffffL || game != gamePid
+                        || updated > nowMs || nowMs - updated > MAX_LEASE_AGE_MS) return 0;
+                return Integer.parseInt(fields.group(3)) | (Integer.parseInt(fields.group(4)) << 1);
+            } catch (NumberFormatException invalid) {
+                return 0;
             }
-            return "1".equals(active) && pid != null && pid > 0 && pid <= 0xffff_ffffL
-                    && updated != null && updated <= nowMs
-                    && nowMs - updated <= MAX_LEASE_AGE_MS;
         }
     }
 }

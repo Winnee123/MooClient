@@ -135,7 +135,7 @@ public final class GameBridge {
         if (!active) return;
         try {
             long nowMs = (System.nanoTime() - START_NANOS) / 1_000_000L;
-            AgentSettings config = settings.refresh(nowMs);
+            AgentSettings config = settings.refresh(nowMs, processId);
             if (!config.sameAimConfiguration(configuredAim)) {
                 int[] aim = config.aim;
                 int result = MooNative.configure(context, config.aimMode, aim[0], aim[1],
@@ -201,7 +201,8 @@ public final class GameBridge {
                     focused, menuOpen, callBoolean(game.inWater, player),
                     callBoolean(game.inLava, player), game.riding.get(player) != null, flying);
             int jumpResult = MooNative.jumpTick(context, nowMs, jumpFlags,
-                    game.hurtTime.getInt(player), config.jumpDelayMs, config.jumpMaxWaitMs);
+                    game.hurtTime.getInt(player), config.jumpDelayMs, config.jumpMaxWaitMs,
+                    config.jumpChance, config.jumpAccuracyMin, config.jumpAccuracyMax);
             if (jumpResult < 0) throw new IllegalStateException("Native Jump Reset tick failed");
             if (jumpResult == 1) {
                 game.jump.invoke(player);
@@ -217,7 +218,7 @@ public final class GameBridge {
         int aim = MooNative.aimTick(context, nowMs, 0, EMPTY_PLAYER,
                 EMPTY_IDS, EMPTY_TARGETS, EMPTY_FLAGS, output);
         int jump = MooNative.jumpTick(context, nowMs, 0, 0,
-                config.jumpDelayMs, config.jumpMaxWaitMs);
+                config.jumpDelayMs, config.jumpMaxWaitMs, 0, 0, 0);
         if (aim < 0 || jump < 0) throw new IllegalStateException("Native reset failed");
     }
 
@@ -270,7 +271,7 @@ public final class GameBridge {
         try {
             Files.createDirectories(statusPath.getParent());
             Path part = statusPath.resolveSibling("bridge.status.tmp");
-            Files.write(part, ("state=" + state + "\npid=" + processId + "\nupdated_ms=" + now
+            Files.write(part, ("protocol=2\nstate=" + state + "\npid=" + processId + "\nupdated_ms=" + now
                     + "\nworld_ticks=" + worldTicks
                     + "\naim_applied=" + aimApplied
                     + "\njump_applied=" + jumpApplied + "\n")

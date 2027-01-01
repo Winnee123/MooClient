@@ -445,21 +445,31 @@ fn actualizar_slider(st: &mut Estado, canal: u8, lp: &crate::panel::PanelLayout,
         let ancho = pista.ancho() as u32;
         let dx = (x - pista.l).clamp(0, pista.ancho()) as u32;
         let valor = minimo + (dx * (maximo - minimo) + ancho / 2) / ancho;
-        let antes = (
-            st.config.jump_reset_delay_ms,
-            st.config.jump_reset_max_wait_ms,
-        );
-        if indice == 0 {
-            st.config.jump_reset_delay_ms = valor.min(st.config.jump_reset_max_wait_ms);
-        } else {
-            st.config.jump_reset_max_wait_ms = valor;
-            st.config.jump_reset_delay_ms = st.config.jump_reset_delay_ms.min(valor);
-        }
-        return antes
-            != (
-                st.config.jump_reset_delay_ms,
-                st.config.jump_reset_max_wait_ms,
-            );
+        let cfg = &mut st.config;
+        let (campo, nuevo) = match indice {
+            0 => (&mut cfg.jump_reset_chance_pct, valor),
+            // Al cruzar los extremos de Accuracy, el otro sigue al que se arrastra.
+            1 => {
+                cfg.jump_reset_accuracy_max_pct = cfg.jump_reset_accuracy_max_pct.max(valor);
+                (&mut cfg.jump_reset_accuracy_min_pct, valor)
+            }
+            2 => {
+                cfg.jump_reset_accuracy_min_pct = cfg.jump_reset_accuracy_min_pct.min(valor);
+                (&mut cfg.jump_reset_accuracy_max_pct, valor)
+            }
+            3 => (
+                &mut cfg.jump_reset_delay_ms,
+                valor.min(cfg.jump_reset_max_wait_ms),
+            ),
+            4 => {
+                cfg.jump_reset_delay_ms = cfg.jump_reset_delay_ms.min(valor);
+                (&mut cfg.jump_reset_max_wait_ms, valor)
+            }
+            _ => return false,
+        };
+        let antes = *campo;
+        *campo = nuevo;
+        return antes != nuevo;
     }
     if canal >= SLIDER_AIM_BASE {
         let indice = (canal - SLIDER_AIM_BASE) as usize;
@@ -915,15 +925,36 @@ mod tests {
             &st.config,
             false,
         );
-        let espera = mp.jump_reset_sliders[1];
-        let y = (espera.t + espera.b) / 2;
-        assert!(!clic_abajo(&mut st, w, h, (espera.l + espera.r) / 2, y).guardar);
-        assert_eq!(st.slider, Some(SLIDER_JUMP_RESET_BASE + 1));
-        assert!(movimiento(&mut st, w, h, espera.r + 20, y));
-        assert_eq!(st.config.jump_reset_max_wait_ms, RANGOS_JUMP_RESET[1].1);
+        let [chance, minimo, maximo, retraso, espera] = mp.jump_reset_sliders;
+        let y = (chance.t + chance.b) / 2;
+        assert!(!clic_abajo(&mut st, w, h, chance.l, y).guardar);
+        assert_eq!(st.config.jump_reset_chance_pct, 0);
+        assert!(movimiento(&mut st, w, h, (chance.l + chance.r) / 2, y));
+        assert_eq!(st.config.jump_reset_chance_pct, 50);
         assert!(soltar(&mut st));
 
-        let retraso = mp.jump_reset_sliders[0];
+        let y = (maximo.t + maximo.b) / 2;
+        clic_abajo(&mut st, w, h, maximo.l, y);
+        assert_eq!(st.config.jump_reset_accuracy_max_pct, 0);
+        assert_eq!(st.config.jump_reset_accuracy_min_pct, 0);
+        assert!(soltar(&mut st));
+
+        let y = (minimo.t + minimo.b) / 2;
+        clic_abajo(&mut st, w, h, (minimo.l + minimo.r) / 2, y);
+        assert_eq!(st.config.jump_reset_accuracy_min_pct, 50);
+        assert_eq!(st.config.jump_reset_accuracy_max_pct, 50);
+        assert!(movimiento(&mut st, w, h, minimo.l - 10, y));
+        assert_eq!(st.config.jump_reset_accuracy_min_pct, 0);
+        assert_eq!(st.config.jump_reset_accuracy_max_pct, 50);
+        assert!(soltar(&mut st));
+
+        let y = (espera.t + espera.b) / 2;
+        assert!(!clic_abajo(&mut st, w, h, (espera.l + espera.r) / 2, y).guardar);
+        assert_eq!(st.slider, Some(SLIDER_JUMP_RESET_BASE + 4));
+        assert!(movimiento(&mut st, w, h, espera.r + 20, y));
+        assert_eq!(st.config.jump_reset_max_wait_ms, RANGOS_JUMP_RESET[4].1);
+        assert!(soltar(&mut st));
+
         let y = (retraso.t + retraso.b) / 2;
         assert!(!clic_abajo(&mut st, w, h, (retraso.l + retraso.r) / 2, y).guardar);
         assert!((990..=1010).contains(&st.config.jump_reset_delay_ms));

@@ -1000,15 +1000,21 @@ unsafe fn pintar_detalle(
         if m.id == "auto_clicker" {
             pintar_ajustes_clic(hdc, mp, st, tema, f);
         } else if m.id == "jump_reset" {
-            let valores = [cfg.jump_reset_delay_ms, cfg.jump_reset_max_wait_ms];
-            let labels = ["delay after hit", "delay timeout"];
+            plano(hdc, mp.jump_reset_accuracy, 10, tema.fondo2);
+            let ajustes = [
+                ("chance", cfg.jump_reset_chance_pct, "%"),
+                ("accuracy min", cfg.jump_reset_accuracy_min_pct, "%"),
+                ("accuracy max", cfg.jump_reset_accuracy_max_pct, "%"),
+                ("delay after hit", cfg.jump_reset_delay_ms, " ms"),
+                ("delay timeout", cfg.jump_reset_max_wait_ms, " ms"),
+            ];
             for (n, &pista) in mp.jump_reset_sliders.iter().enumerate() {
-                let valor = valores[n];
+                let (etiqueta, valor, unidad) = ajustes[n];
                 ajuste_numerico(
                     hdc,
                     pista,
-                    labels[n],
-                    &format!("{valor} ms"),
+                    etiqueta,
+                    &format!("{valor}{unidad}"),
                     fraccion(valor, RANGOS_JUMP_RESET[n]),
                     hover == Some(Hover::JumpResetSlider(n)),
                     tema,

@@ -13,8 +13,10 @@ public final class AgentSettingsTest {
         AgentSettings enabled = AgentSettings.parse("{\"mod_aim_assist\":true,"
                 + "\"aim_modo\":\"human\",\"aim_human_fov\":27,"
                 + "\"aim_human_alcance\":42,\"mod_jump_reset\":true,"
-                + "\"jump_reset_delay_ms\":100,\"jump_reset_max_wait_ms\":80}");
-        check(enabled.aimEnabled && enabled.jumpEnabled, "switches must be read");
+                + "\"jump_reset_delay_ms\":100,\"jump_reset_max_wait_ms\":80}", 3);
+        check(enabled.aimEnabled && enabled.jumpEnabled, "HUD permissions must be read");
+        check(enabled.jumpChance == 100 && enabled.jumpAccuracyMin == 100
+                && enabled.jumpAccuracyMax == 100, "defaults must preserve existing timing");
         check(enabled.aimMode == 2, "human mode must be selected");
         check(Arrays.equals(enabled.aim, new int[]{27, 42, 25, 18, 110, 18}),
                 "human settings must use configured values and defaults");
@@ -22,18 +24,22 @@ public final class AgentSettingsTest {
                 "jump delay must not exceed maximum wait");
 
         AgentSettings silent = AgentSettings.parse("{\"mod_aim_assist\":true,"
-                + "\"aim_modo\":\"silent\"}");
+                + "\"aim_modo\":\"silent\"}", 3);
         check(!silent.aimEnabled, "silent mode must not move the camera");
 
         AgentSettings clamped = AgentSettings.parse("{\"aim_normal_fov\":999,"
-                + "\"aim_normal_yaw\":-4,\"jump_reset_max_wait_ms\":99999}");
+                + "\"aim_normal_yaw\":-4,\"jump_reset_max_wait_ms\":99999,"
+                + "\"jump_reset_chance_pct\":-5,\"jump_reset_accuracy_min_pct\":92,"
+                + "\"jump_reset_accuracy_max_pct\":70}", 0);
         check(clamped.aim[0] == 90 && clamped.aim[2] == 1,
                 "aim settings must be clamped");
         check(clamped.jumpMaxWaitMs == 2000, "jump wait must be clamped");
+        check(clamped.jumpChance == 0 && clamped.jumpAccuracyMin == 70
+                && clamped.jumpAccuracyMax == 70, "percentage limits must be enforced");
 
         boolean rejected = false;
         try {
-            AgentSettings.parse("not-json");
+            AgentSettings.parse("not-json", 3);
         } catch (IllegalArgumentException expected) {
             rejected = true;
         }
@@ -44,33 +50,48 @@ public final class AgentSettingsTest {
         Path isolatedConfig = Files.createTempFile("moo-agent-settings-", ".json");
         Path isolatedSession = Files.createTempFile("moo-agent-session-", ".status");
         try {
-            Files.write(isolatedConfig, "{\"mod_aim_assist\":true}"
+            Files.write(isolatedConfig, "{\"mod_aim_assist\":true,\"mod_jump_reset\":true}"
                     .getBytes(StandardCharsets.UTF_8));
             System.setProperty("mooclient.config", isolatedConfig.toString());
             System.setProperty("mooclient.session", isolatedSession.toString());
+            AgentSettings.Watcher watcher = AgentSettings.Watcher.local();
+            AgentSettings empty = watcher.refresh(0, 1234);
+            check(!empty.aimEnabled && !empty.jumpEnabled, "legacy switches must never enable modules");
             Files.write(isolatedSession, ("active=1\npid=42\nupdated_ms="
                     + System.currentTimeMillis() + "\n").getBytes(StandardCharsets.UTF_8));
-            AgentSettings.Watcher watcher = AgentSettings.Watcher.local();
-            check(watcher.refresh(0).aimEnabled, "config override must be read");
-            Files.write(isolatedConfig, "{\"mod_aim_assist\":false}"
+            check(!watcher.refresh(100, 1234).aimEnabled, "a legacy session must not enable aim");
+            Files.write(isolatedConfig, ("{\"mod_aim_assist\":false,\"mod_jump_reset\":false,"
+                    + "\"jump_reset_chance_pct\":39,\"jump_reset_accuracy_min_pct\":22,"
+                    + "\"jump_reset_accuracy_max_pct\":67}").getBytes(StandardCharsets.UTF_8));
+            Files.write(isolatedSession, session(System.currentTimeMillis(), 1234, 1, 0)
                     .getBytes(StandardCharsets.UTF_8));
-            check(!watcher.refresh(100).aimEnabled, "config override must reload");
-            Files.write(isolatedConfig, "{\"mod_aim_assist\":true,\"mod_jump_reset\":true}"
+            AgentSettings aiming = watcher.refresh(110, 1234);
+            check(aiming.aimEnabled && !aiming.jumpEnabled, "only aim is armed");
+            check(aiming.jumpChance == 39 && aiming.jumpAccuracyMin == 22
+                    && aiming.jumpAccuracyMax == 67, "custom percentages must be read");
+            Files.write(isolatedSession, session(System.currentTimeMillis(), 1234, 0, 1)
                     .getBytes(StandardCharsets.UTF_8));
-            Files.write(isolatedSession, "active=0\npid=42\nupdated_ms=100\n"
+            AgentSettings jumping = watcher.refresh(115, 1234);
+            check(!jumping.aimEnabled && jumping.jumpEnabled, "switch changes must apply immediately");
+            check(!watcher.refresh(116, 1235).jumpEnabled, "restarted game must be disabled");
+            check(watcher.refresh(117, 1234).jumpEnabled, "session must only apply to its game");
+            Files.write(isolatedSession, "active=0\n".getBytes(StandardCharsets.UTF_8));
+            AgentSettings inactive = watcher.refresh(118, 1234);
+            check(!inactive.aimEnabled && !inactive.jumpEnabled, "close must revoke immediately");
+            Files.write(isolatedSession, session(System.currentTimeMillis(), 1234, 1, 1)
                     .getBytes(StandardCharsets.UTF_8));
-            AgentSettings inactive = watcher.refresh(200);
-            check(!inactive.aimEnabled && !inactive.jumpEnabled,
-                    "modules must stop when MooClient is not selected");
-            check(AgentSettings.Watcher.validSession(
-                    "active=1\npid=42\nupdated_ms=9999\n", 10000),
-                    "fresh selected session must be valid");
-            check(!AgentSettings.Watcher.validSession(
-                    "active=1\npid=42\nupdated_ms=7000\n", 10000),
-                    "stale session must expire");
-            check(!AgentSettings.Watcher.validSession(
-                    "active=1\npid=42\npid=43\nupdated_ms=9999\n", 10000),
+            check(watcher.refresh(120, 1234).aimEnabled, "fresh session must be read");
+            Files.delete(isolatedSession);
+            check(!watcher.refresh(121, 1234).aimEnabled, "missing session must stop aim");
+
+            String valid = session(9999, 1234, 1, 1);
+            check(AgentSettings.Watcher.permissions(valid, 10000, 1234) == 3, "fresh HUD");
+            check(AgentSettings.Watcher.permissions(valid, 10750, 1234) == 0, "expired HUD");
+            check(AgentSettings.Watcher.permissions(valid, 9998, 1234) == 0, "future HUD");
+            check(AgentSettings.Watcher.permissions(valid + "aim=1\n", 10000, 1234) == 0,
                     "duplicate session fields must be rejected");
+            check(AgentSettings.Watcher.permissions(valid.replace("pid=42", "pid=0"), 10000, 1234) == 0,
+                    "missing owner must be rejected");
         } finally {
             if (originalOverride == null) {
                 System.clearProperty("mooclient.config");
@@ -86,6 +107,11 @@ public final class AgentSettingsTest {
             Files.deleteIfExists(isolatedSession);
         }
         System.out.println("Agent settings test passed");
+    }
+
+    private static String session(long updated, long pid, int aim, int jump) {
+        return "active=1\npid=42\ngame_pid=" + pid + "\naim=" + aim + "\njump=" + jump
+                + "\nupdated_ms=" + updated + "\n";
     }
 
     private static void check(boolean condition, String message) {

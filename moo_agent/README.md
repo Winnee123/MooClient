@@ -30,11 +30,18 @@ ejecución dentro de Lunar.
 
 El agente lee `%APPDATA%\MooClient\config.json`. Para una prueba aislada se
 puede pasar `-Dmooclient.config=<ruta-absoluta>` en los argumentos JVM. La
-configuración se vuelve a leer mientras corre el juego. Los módulos también
-requieren `%LOCALAPPDATA%\MooClient\session.status` activo y reciente; el
-launcher lo renueva al seleccionar MooClient y lo desactiva al cerrarlo. Una
-señal abandonada caduca en dos segundos. Para pruebas aisladas se puede usar
-`-Dmooclient.session=<ruta-absoluta>`.
+configuración se vuelve a leer mientras corre el juego. El agente ignora
+`mod_aim_assist` y `mod_jump_reset` incluso si un perfil antiguo los dejó
+activados. Lee los porcentajes `jump_reset_chance_pct`,
+`jump_reset_accuracy_min_pct` y `jump_reset_accuracy_max_pct` con valor
+predeterminado de 100.
+
+El protocolo 2 exige una señal reciente en
+`%LOCALAPPDATA%\MooClient\session.status`. El HUD publica `active`, `pid`,
+`game_pid`, `aim`, `jump` y `updated_ms` cada 250 ms mientras haya módulos
+activos y el juego tenga el foco. Cada ciclo comprueba los permisos y el PID
+del juego. La señal se desactiva al cerrar el HUD y caduca a los 750 ms si
+se interrumpe. Para pruebas aisladas se puede usar `-Dmooclient.session=<ruta-absoluta>`.
 
 El puente escribe `%LOCALAPPDATA%\MooClient\bridge.status` con el estado y
 contadores `world_ticks`, `aim_applied` y `jump_applied`. `waiting_game`,

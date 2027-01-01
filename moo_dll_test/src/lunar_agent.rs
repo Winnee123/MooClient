@@ -16,6 +16,7 @@ const AGENT_JAR: &[u8] = &[];
 
 const MAX_STATUS_BYTES: u64 = 4096;
 const HEARTBEAT_MAX_AGE_MS: u64 = 10_000;
+const BRIDGE_PROTOCOL: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BridgeState {
@@ -45,6 +46,7 @@ impl BridgeState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BridgeStatus {
+    pub protocol: u32,
     pub state: BridgeState,
     pub pid: u32,
     pub updated_ms: u64,
@@ -55,6 +57,7 @@ pub struct BridgeStatus {
 
 impl BridgeStatus {
     pub fn parse(text: &str) -> Option<Self> {
+        let mut protocol = None;
         let mut state = None;
         let mut pid = None;
         let mut updated_ms = None;
@@ -64,16 +67,23 @@ impl BridgeStatus {
         for line in text.lines() {
             let (key, value) = line.split_once('=')?;
             match key {
-                "state" if state.is_none() => state = BridgeState::parse(value),
-                "pid" if pid.is_none() => pid = value.parse().ok(),
-                "updated_ms" if updated_ms.is_none() => updated_ms = value.parse().ok(),
-                "world_ticks" if world_ticks.is_none() => world_ticks = value.parse().ok(),
-                "aim_applied" if aim_applied.is_none() => aim_applied = value.parse().ok(),
-                "jump_applied" if jump_applied.is_none() => jump_applied = value.parse().ok(),
+                "protocol" if protocol.is_none() => {
+                    protocol = Some(value.parse::<u32>().ok().filter(|&version| version > 0)?)
+                }
+                "state" if state.is_none() => state = Some(BridgeState::parse(value)?),
+                "pid" if pid.is_none() => pid = Some(value.parse().ok()?),
+                "updated_ms" if updated_ms.is_none() => updated_ms = Some(value.parse().ok()?),
+                "world_ticks" if world_ticks.is_none() => world_ticks = Some(value.parse().ok()?),
+                "aim_applied" if aim_applied.is_none() => aim_applied = Some(value.parse().ok()?),
+                "jump_applied" if jump_applied.is_none() => {
+                    jump_applied = Some(value.parse().ok()?)
+                }
                 _ => return None,
             }
         }
         Some(Self {
+            // Original agents published the same counters without a version.
+            protocol: protocol.unwrap_or(1),
             state: state?,
             pid: pid?,
             updated_ms: updated_ms?,
@@ -83,14 +93,23 @@ impl BridgeStatus {
         })
     }
 
-    pub fn ready_since(self, selected_ms: u64, now_ms: u64, game_pids: &[u32]) -> bool {
-        self.state == BridgeState::Ready
-            && self.pid != 0
+    fn fresh_for_game(self, now_ms: u64, game_pids: &[u32]) -> bool {
+        self.pid != 0
             && game_pids.contains(&self.pid)
-            && self.world_ticks > 0
-            && self.updated_ms >= selected_ms
             && self.updated_ms <= now_ms.saturating_add(2_000)
             && now_ms.saturating_sub(self.updated_ms) <= HEARTBEAT_MAX_AGE_MS
+    }
+
+    pub fn outdated(self, now_ms: u64, game_pids: &[u32]) -> bool {
+        self.protocol < BRIDGE_PROTOCOL && self.fresh_for_game(now_ms, game_pids)
+    }
+
+    pub fn ready_since(self, selected_ms: u64, now_ms: u64, game_pids: &[u32]) -> bool {
+        self.protocol == BRIDGE_PROTOCOL
+            && self.state == BridgeState::Ready
+            && self.world_ticks > 0
+            && self.updated_ms >= selected_ms
+            && self.fresh_for_game(now_ms, game_pids)
     }
 }
 
@@ -174,10 +193,15 @@ fn same_file_bytes(path: &Path, bytes: &[u8]) -> Result<bool, String> {
 mod tests {
     use super::*;
 
+    const LEGACY: &str =
+        "state=ready\npid=42\nupdated_ms=1000\nworld_ticks=4\naim_applied=2\njump_applied=1\n";
+
     #[test]
     fn parses_ready_heartbeat_and_rejects_stale_or_incomplete() {
-        let text = "state=ready\npid=42\nupdated_ms=1000\nworld_ticks=4\naim_applied=2\njump_applied=1\n";
-        let status = BridgeStatus::parse(text).unwrap();
+        let text = format!("protocol=2\n{LEGACY}");
+        let status = BridgeStatus::parse(&text).unwrap();
+        assert_eq!(status.protocol, 2);
+        assert!(!status.outdated(1005, &[42]));
         assert_eq!(status.aim_applied, 2);
         assert!(status.ready_since(900, 1005, &[42]));
         assert!(!status.ready_since(900, 1005, &[7]));
@@ -185,6 +209,37 @@ mod tests {
         assert!(!status.ready_since(900, 11_001, &[42]));
         assert!(BridgeStatus::parse("state=ready\nupdated_ms=1000").is_none());
         assert!(BridgeStatus::parse(&format!("{text}state=ready\n")).is_none());
+    }
+
+    #[test]
+    fn old_agent_needs_restart_only_for_a_fresh_matching_game() {
+        let waiting = LEGACY
+            .replace("ready", "waiting_world")
+            .replace("world_ticks=4", "world_ticks=0");
+        for text in [LEGACY.to_owned(), format!("protocol=1\n{waiting}")] {
+            let status = BridgeStatus::parse(&text).unwrap();
+            assert_eq!(status.protocol, 1);
+            assert!(!status.ready_since(900, 1005, &[42]));
+            assert!(status.outdated(1005, &[42]));
+            assert!(!status.outdated(1005, &[7]));
+            assert!(!status.outdated(11_001, &[42]));
+            assert!(!BridgeStatus { pid: 0, ..status }.outdated(1005, &[0]));
+            assert!(!BridgeStatus {
+                updated_ms: 3006,
+                ..status
+            }
+            .outdated(1005, &[42]));
+        }
+    }
+
+    #[test]
+    fn rejects_bad_protocol_and_does_not_assume_future_compatibility() {
+        for prefix in ["protocol=0\n", "protocol=x\n", "protocol=1\nprotocol=2\n"] {
+            assert!(BridgeStatus::parse(&format!("{prefix}{LEGACY}")).is_none());
+        }
+        let future = BridgeStatus::parse(&format!("protocol=3\n{LEGACY}")).unwrap();
+        assert!(!future.ready_since(900, 1005, &[42]));
+        assert!(!future.outdated(1005, &[42]));
     }
 
     #[test]

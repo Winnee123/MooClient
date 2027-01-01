@@ -85,6 +85,7 @@ pub enum EstadoCliente {
     Elegir,
     Cargando(crate::carga_dll::Modulo),
     Cargado(crate::carga_dll::Modulo),
+    ActualizarPuente,
 }
 
 #[derive(Clone)]
@@ -526,6 +527,15 @@ pub fn show(
                             );
                             let (etiqueta_estado, color_estado, fuente_estado) =
                                 match estado_cliente {
+                                    EstadoCliente::ActualizarPuente
+                                        if modulo == crate::carga_dll::Modulo::MooClient =>
+                                    {
+                                        (
+                                            t("Reinicia Lunar", "Restart Lunar"),
+                                            Color32::from_rgb(248, 198, 119),
+                                            FontId::proportional(if compacto { 11.5 } else { 12. }),
+                                        )
+                                    }
                                     EstadoCliente::Cargando(
                                         crate::carga_dll::Modulo::MooClient,
                                     ) if modulo == crate::carga_dll::Modulo::MooClient => (
@@ -801,6 +811,53 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_aviso_de_reinicio_solo_aparece_en_mooclient() {
+        let ctx = Context::default();
+        crate::estilo::instalar(&ctx);
+        for (idioma, aviso) in [
+            (Idioma::Es, "Reinicia Lunar"),
+            (Idioma::En, "Restart Lunar"),
+        ] {
+            let salida = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420., 580.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    show(
+                        ctx,
+                        Vista::Miembro,
+                        None,
+                        Some("cuenta_de_prueba"),
+                        idioma,
+                        false,
+                        None,
+                        EstadoCliente::ActualizarPuente,
+                    );
+                },
+            );
+            let cajas = |texto: &str| {
+                salida
+                    .shapes
+                    .iter()
+                    .filter_map(|forma| match &forma.shape {
+                        Shape::Text(t) if t.galley.job.text == texto => {
+                            Some(t.galley.rect.translate(t.pos.to_vec2()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let moo = cajas("MooClient")[0];
+            let avisos = cajas(aviso);
+            assert_eq!(avisos.len(), 1);
+            assert!((moo.top()..=moo.bottom()).contains(&avisos[0].center().y));
+            assert!(moo.right() < avisos[0].left());
+        }
+    }
+
     #[test]
     fn la_notificacion_slinky_se_dibuja_y_expira() {
         let ctx = Context::default();

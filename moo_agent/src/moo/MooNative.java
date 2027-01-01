@@ -40,7 +40,8 @@ public final class MooNative {
 
     /** Returns 1 for one ordinary player jump, 0 for no action, negative on error. */
     public static native int jumpTick(long context, long nowMs, int flags,
-                                      int hurtTime, int delayMs, int maxWaitMs);
+                                      int hurtTime, int delayMs, int maxWaitMs,
+                                      int chancePct, int accuracyMinPct, int accuracyMaxPct);
 
     private static void loadBundledRuntime() {
         if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("windows")

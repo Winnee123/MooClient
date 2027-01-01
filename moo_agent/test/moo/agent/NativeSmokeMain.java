@@ -35,11 +35,20 @@ public final class NativeSmokeMain {
             }
 
             int jumpFlags = 1 | 2 | 4 | 8;
-            int beforeDamage = MooNative.jumpTick(context, 10L, jumpFlags, 0, 0, 180);
-            int onDamage = MooNative.jumpTick(context, 20L, jumpFlags, 10, 0, 180);
-            int afterDamage = MooNative.jumpTick(context, 30L, jumpFlags, 9, 0, 180);
+            int beforeDamage = MooNative.jumpTick(context, 10L, jumpFlags, 0, 0, 180, 100, 100, 100);
+            int onDamage = MooNative.jumpTick(context, 20L, jumpFlags, 10, 0, 180, 100, 100, 100);
+            int afterDamage = MooNative.jumpTick(context, 30L, jumpFlags, 9, 0, 180, 100, 100, 100);
             if (beforeDamage != 0 || onDamage != 1 || afterDamage != 0) {
                 throw new AssertionError("Jump Reset did not fire exactly once on damage");
+            }
+            if (MooNative.jumpTick(context, 40L, jumpFlags, 10, 0, 180, 0, 100, 100) != 0
+                    || MooNative.jumpTick(context, 50L, jumpFlags, 9, 0, 180, 100, 100, 100) != 0) {
+                throw new AssertionError("Chance 0 must skip the entire damage pulse");
+            }
+            if (MooNative.jumpTick(context, 60L, jumpFlags, 10, 0, 180, 100, 0, 0) != 0
+                    || MooNative.jumpTick(context, 109L, jumpFlags, 10, 0, 180, 100, 0, 0) != 0
+                    || MooNative.jumpTick(context, 110L, jumpFlags, 9, 0, 180, 100, 0, 0) != 1) {
+                throw new AssertionError("Accuracy 0 must add one tick");
             }
         } finally {
             MooNative.destroy(context);

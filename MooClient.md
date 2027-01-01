@@ -8,7 +8,8 @@ agente lee las entidades y aplica los deltas de cámara o el salto en el hilo
 del juego. Esta ruta no carga `libslinky.dll` ni utiliza Forge.
 
 ```text
-MooClient.exe / HUD ── config.json ──► agente Java al inicio de Lunar
+MooClient.exe / HUD ── config.json ─────► agente Java al inicio de Lunar
+                    └─ session.status ──►   │
                                             │ estado por tick / JNI
                                             ▼
                                      moo_runtime.dll
@@ -31,10 +32,30 @@ cerrar el juego y el launcher, volver a seleccionar MooClient y arrancar el
 juego de nuevo. Un fallo al preparar el perfil se muestra como aviso y no
 cierra el HUD.
 
-La configuración guardada no basta para activar módulos. Al seleccionar
-MooClient, el EXE renueva `session.status`; el agente solo ejecuta Aim Assist y
-Jump Reset mientras esa señal sea reciente. Al deseleccionar o cerrar
-MooClient la señal se apaga, y tras un cierre inesperado caduca en dos segundos.
+Aim Assist y Jump Reset empiezan apagados cada vez que abres MooClient o
+reinicias el juego. El HUD guarda los ajustes y mantiene los interruptores
+en memoria. Si el puente es antiguo, aparece el aviso **Reinicia Lunar**.
+Cierra el juego y el launcher de Lunar, abre el EXE actualizado y selecciona
+MooClient antes de iniciar el perfil 1.8.9.
+
+Con el juego en primer plano y el menú cerrado, el HUD renueva cada 250 ms
+`session.status` con el PID del juego y los módulos habilitados. Cerrar o
+deseleccionar MooClient revoca los permisos. Si el proceso deja de responder,
+la señal caduca a los 750 ms de la última renovación.
+
+### Ajustes de Jump Reset
+
+En **Move**, haz clic derecho en **Jump Reset**. Los tres porcentajes van
+de 0 a 100 y empiezan al 100 % para conservar el comportamiento anterior.
+
+- **Chance** decide una sola vez por golpe en el suelo si se intenta saltar.
+- **Accuracy min** y **Accuracy max** delimitan la probabilidad de usar el
+  retraso configurado. Se elige un porcentaje dentro del intervalo para cada
+  intento. Si falla, se añaden 50 ms. Iguala ambos valores para fijar el porcentaje.
+- **Delay after hit** fija la espera inicial. Si el jugador deja el suelo
+  o se supera **Delay timeout**, el intento se cancela.
+
+### Estado del puente
 
 El launcher solo indica que MooClient está activo después de recibir un
 `bridge.status` reciente con el PID del juego y ticks de mundo. Los contadores `aim_applied` y
@@ -56,8 +77,9 @@ por el renderizado. Hay pruebas de estabilidad y del puente con un juego
 simulado; el usuario confirmó una mejora visual. Jump Reset saltó en Lunar,
 pero llegaba tarde. Ahora solo responde al daño detectado mientras el jugador
 está en el suelo; también reconoce otro golpe que renueva `hurtTime` antes de
-llegar a cero. Esa corrección y el apagado de sesión tienen pruebas sintéticas
-y aún requieren una comprobación visual en Lunar. El salto no modifica el
+llegar a cero. Las pruebas sintéticas cubren el arranque con ajustes antiguos,
+el cierre normal y el forzado. Los controles y el apagado de sesión aún
+requieren una comprobación visual en Lunar. El salto no modifica el
 retroceso horizontal ya aplicado.
 
 ## Compilación

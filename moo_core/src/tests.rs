@@ -18,6 +18,8 @@ fn prueba(nombre: &str) -> App {
     st.geometria = (0, 0, 854, 480);
     App {
         st,
+        session: bridge::HudSession::default(),
+        game_pid: None,
         dir,
         perfiles: Vec::new(),
         perfil: 0,
@@ -26,6 +28,51 @@ fn prueba(nombre: &str) -> App {
         auto_clicker: AutoClicker::default(),
         diagnostico_auto_clicker: DiagnosticoAutoClicker::default(),
     }
+}
+
+#[test]
+fn reiniciar_lunar_con_el_hud_abierto_desactiva_ambos_modulos() {
+    let mut app = prueba("restart");
+    app.actualizar_partida(123, true);
+    let aim = indice_por_id("aim_assist").unwrap();
+    let jump = indice_por_id("jump_reset").unwrap();
+    assert!(app.st.config.alternar_modulo(aim));
+    assert!(app.st.config.alternar_modulo(jump));
+    app.st.config.jump_reset_chance_pct = 37;
+    app.actualizar_partida(123, false);
+    assert!(!app.st.config.activo("aim_assist"));
+    app.actualizar_partida(123, true);
+    assert!(app.st.config.activo("aim_assist"));
+    assert!(app.st.config.activo("jump_reset"));
+    assert!(app.actualizar_partida(456, true));
+    assert!(!app.st.config.activo("aim_assist"));
+    assert!(!app.st.config.activo("jump_reset"));
+    assert_eq!(app.st.config.jump_reset_chance_pct, 37);
+    modules::actualizar_puente(false);
+}
+
+#[test]
+fn guardar_hud_no_deja_ordenes_activas_para_el_agente_anterior() {
+    let mut app = prueba("session-settings");
+    let ruta = app.dir.join("config.json");
+    escribir_archivo(&ruta, r#"{"mod_aim_assist":true,"mod_jump_reset":true,"other":42}"#).unwrap();
+    desarmar_config_anterior(&ruta).unwrap();
+    let migrated: serde_json::Value = serde_json::from_str(&fs::read_to_string(&ruta).unwrap()).unwrap();
+    assert_eq!(migrated["other"], 42);
+    assert_eq!(migrated["mod_aim_assist"], false);
+    assert_eq!(migrated["mod_jump_reset"], false);
+    let aim = indice_por_id("aim_assist").unwrap();
+    let jump = indice_por_id("jump_reset").unwrap();
+    app.st.config.modulos[aim] = true;
+    app.st.config.modulos[jump] = true;
+    app.st.config.aim_human.fov_grados = 31;
+    app.guardar();
+    let saved = Config::parsear(&fs::read_to_string(&ruta).unwrap());
+    assert!(!saved.modulos[aim] && !saved.modulos[jump]);
+    assert_eq!(saved.aim_human.fov_grados, 31);
+    assert!(app.st.config.modulos[aim] && app.st.config.modulos[jump]);
+    fs::remove_file(ruta).unwrap();
+    fs::remove_dir(app.dir).unwrap();
 }
 
 #[test]
@@ -281,6 +328,10 @@ fn exportar_gui_completa() {
     let mut app = prueba("gui-preview");
     let auto = indice_por_id("auto_clicker").unwrap();
     let aim = indice_por_id("aim_assist").unwrap();
+    let jump = indice_por_id("jump_reset").unwrap();
+    app.st.config.jump_reset_chance_pct = 75;
+    app.st.config.jump_reset_accuracy_min_pct = 40;
+    app.st.config.jump_reset_accuracy_max_pct = 65;
     app.st.config.auto_clicker_cps_modo = config::CpsAutoClicker::Range;
     app.st.config.auto_clicker_min_cps = 14;
     app.st.config.auto_clicker_max_cps = 18;
@@ -343,6 +394,9 @@ fn exportar_gui_completa() {
             0,
             false,
         ),
+        ("jump-1280", 1280, 720, Categoria::Move, Some(jump), 0, false),
+        ("jump-854", 854, 480, Categoria::Move, Some(jump), 0, false),
+        ("jump-320", 320, 320, Categoria::Move, Some(jump), usize::MAX, false),
         ("visuals-1280", 1280, 720, Categoria::Visual, None, 0, false),
         (
             "rhythm-1280",

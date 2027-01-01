@@ -109,6 +109,41 @@ fn escribir_archivo(ruta: &Path, datos: &str) -> io::Result<()> {
     fs::rename(tmp, ruta)
 }
 
+// Los primeros agentes interpretaban estos ajustes persistentes como órdenes.
+// Al migrar conserva incluso las claves que esta versión del HUD no conoce.
+fn desarmar_config_anterior(ruta: &Path) -> io::Result<()> {
+    let texto = match fs::read_to_string(ruta) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        resultado => resultado?,
+    };
+    let Ok(mut json) = serde_json::from_str::<serde_json::Value>(texto.trim_start_matches('\u{feff}')) else {
+        return Ok(());
+    };
+    let mut cambio = false;
+    for clave in ["mod_aim_assist", "mod_jump_reset"] {
+        if json.get(clave).and_then(|v| v.as_bool()) == Some(true) {
+            json[clave] = false.into();
+            cambio = true;
+        }
+    }
+    if cambio {
+        escribir_archivo(ruta, &serde_json::to_string_pretty(&json)?)?;
+    }
+    Ok(())
+}
+
+pub fn preparar_configuracion() -> io::Result<()> {
+    desarmar_config_anterior(&carpeta().join("config.json"))
+}
+
+fn desarmar_modulos(cfg: &mut Config) {
+    for id in ["aim_assist", "jump_reset"] {
+        if let Some(i) = modules::indice_por_id(id) {
+            cfg.modulos[i] = false;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pulsaciones {
     botones: [VecDeque<Instant>; 2],
@@ -160,6 +195,8 @@ fn cursor_visible() -> bool {
 
 struct App {
     st: Estado,
+    session: bridge::HudSession,
+    game_pid: Option<u32>,
     dir: PathBuf,
     perfiles: Vec<PathBuf>,
     perfil: usize,
@@ -175,9 +212,12 @@ impl Default for App {
         let mut st = Estado::nuevo();
         if let Ok(s) = fs::read_to_string(dir.join("config.json")) {
             st.config = Config::parsear(&s);
+            desarmar_modulos(&mut st.config);
         }
         Self {
             st,
+            session: bridge::HudSession::default(),
+            game_pid: None,
             dir,
             perfiles: Vec::new(),
             perfil: 0,
@@ -231,7 +271,9 @@ impl App {
         self.aviso = Some((texto.into(), Instant::now() + Duration::from_millis(2600)));
     }
     fn guardar(&mut self) {
-        if escribir_archivo(&self.dir.join("config.json"), &self.st.config.a_json()).is_err() {
+        let mut preferencias = self.st.config.clone();
+        desarmar_modulos(&mut preferencias);
+        if escribir_archivo(&self.dir.join("config.json"), &preferencias.a_json()).is_err() {
             self.avisar("could not save changes");
         }
     }
@@ -257,6 +299,7 @@ impl App {
         self.auto_clicker.suspender();
     }
     fn ocultar(&mut self) {
+        let _ = self.session.stop();
         modules::actualizar_puente(false);
         if soltar(&mut self.st) {
             self.guardar();
@@ -336,9 +379,17 @@ impl App {
     fn siguiente_click(&self) -> Option<Instant> {
         self.auto_clicker.siguiente_tick()
     }
+    fn actualizar_partida(&mut self, pid: u32, puente_listo: bool) -> bool {
+        let cambio = modules::actualizar_puente(puente_listo);
+        if self.game_pid.replace(pid).is_some_and(|prev| prev != pid) {
+            desarmar_modulos(&mut self.st.config);
+            return true;
+        }
+        cambio
+    }
     fn tick(&mut self, pid: u32) -> bool {
         let ahora = Instant::now();
-        let mut pintar = modules::actualizar_puente(bridge::ready_for_pid(pid));
+        let mut pintar = self.actualizar_partida(pid, bridge::ready_for_pid(pid));
         if self.aviso.as_ref().is_some_and(|a| ahora >= a.1) {
             self.aviso = None;
             pintar = true;
@@ -363,6 +414,20 @@ impl App {
             entrada_juego(pid)
         };
         let listo = entrada.is_ok();
+        if self
+            .session
+            .publish(
+                pid,
+                listo && self.st.config.activo("aim_assist"),
+                listo && self.st.config.activo("jump_reset"),
+                ahora,
+            )
+            .is_err()
+        {
+            desarmar_modulos(&mut self.st.config);
+            self.avisar("could not update game session");
+            pintar = true;
+        }
         let tecla = self.st.config.auto_clicker_key;
         let tecla_abajo = tecla != 0 && unsafe { GetAsyncKeyState(tecla as i32) } < 0;
         let activar = self.auto_clicker.tecla_pulsada(tecla_abajo, listo)

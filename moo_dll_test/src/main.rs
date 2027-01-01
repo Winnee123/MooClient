@@ -22,7 +22,6 @@ mod login;
 mod lunar_agent;
 mod minecraft;
 mod profile_setup;
-mod session_lease;
 #[cfg(test)]
 mod pruebas_vista;
 mod sesion;
@@ -57,7 +56,6 @@ struct Moo {
     movimiento: bool,
     prueba_dll: carga_dll::Prueba,
     hud: Option<moo_core::Control>,
-    session_lease: Option<session_lease::SessionLease>,
     moo_selected_ms: Option<u64>,
     minecraft: minecraft::Apertura,
     notificacion: Option<login::Notificacion>,
@@ -210,7 +208,6 @@ impl Moo {
             return;
         }
         self.prueba_dll.detener();
-        self.session_lease = None;
         self.hud = None;
         self.moo_selected_ms = None;
         self.miembro = false;
@@ -266,8 +263,8 @@ impl Moo {
                     self.estado_cliente,
                     login::EstadoCliente::Cargando(carga_dll::Modulo::MooClient)
                         | login::EstadoCliente::Cargado(carga_dll::Modulo::MooClient)
+                        | login::EstadoCliente::ActualizarPuente
                 ) {
-                    self.session_lease = None;
                     self.hud = None;
                     self.moo_selected_ms = None;
                     self.estado_cliente = login::EstadoCliente::Elegir;
@@ -277,22 +274,13 @@ impl Moo {
                         login::EstadoCliente::Cargando(carga_dll::Modulo::MooClient);
                     if !cfg!(test) {
                         match self.iniciar_moo() {
-                            Ok(control) => match session_lease::SessionLease::start() {
-                                Ok(lease) => {
-                                    self.hud = Some(control);
-                                    self.session_lease = Some(lease);
-                                }
-                                Err(error) => self.error_hud(format!(
-                                    "No se pudo activar la sesión de MooClient: {error}"
-                                )),
-                            },
+                            Ok(control) => self.hud = Some(control),
                             Err(error) => self.error_hud(error),
                         }
                     }
                 }
             }
             Accion::ElegirModulo(modulo) if estado == Vista::Miembro && self.miembro => {
-                self.session_lease = None;
                 self.hud = None;
                 self.moo_selected_ms = None;
                 self.estado_cliente = login::EstadoCliente::Cargando(modulo);
@@ -307,7 +295,6 @@ impl Moo {
     }
 
     fn error_hud(&mut self, error: String) {
-        self.session_lease = None;
         self.estado_cliente = login::EstadoCliente::Elegir;
         self.moo_selected_ms = None;
         self.notificacion = Some(login::Notificacion::nueva(
@@ -318,6 +305,8 @@ impl Moo {
     }
 
     fn iniciar_moo(&mut self) -> Result<moo_core::Control, String> {
+        moo_core::preparar_configuracion()
+            .map_err(|e| format!("No se pudo desactivar la configuración antigua: {e}"))?;
         // The HUD is usable during an existing game. Profile writes are only
         // for the next JVM startup and must not block the overlay mid-game.
         let game_running = !minecraft::pids_del_juego().is_empty();
@@ -386,7 +375,6 @@ impl eframe::App for Moo {
         if let Some(hud) = &mut self.hud {
             ctx.request_repaint_after(Duration::from_millis(500));
             if let Some(resultado) = hud.resultado() {
-                self.session_lease = None;
                 self.hud = None;
                 self.moo_selected_ms = None;
                 self.estado_cliente = login::EstadoCliente::Elegir;
@@ -396,16 +384,20 @@ impl eframe::App for Moo {
             }
         }
         if let Some(selected_ms) = self.moo_selected_ms {
-            let ready = lunar_agent::bundle_available()
-                && lunar_agent::read_local_status()
-                    .is_some_and(|status| {
-                        status.ready_since(
-                            selected_ms,
-                            lunar_agent::epoch_ms(),
-                            &minecraft::pids_del_juego(),
-                        )
-                    });
-            self.estado_cliente = if ready {
+            let pids = minecraft::pids_del_juego();
+            let now = lunar_agent::epoch_ms();
+            let status = lunar_agent::read_local_status();
+            self.estado_cliente = if status.is_some_and(|s| s.outdated(now, &pids)) {
+                if self.estado_cliente != login::EstadoCliente::ActualizarPuente {
+                    self.notificacion = Some(login::Notificacion::nueva(
+                        "MooClient".to_owned(),
+                        "Puente antiguo. Cierra Lunar y su launcher, abre MooClient y vuelve a jugar.".to_owned(),
+                        Duration::from_secs(12),
+                    ));
+                }
+                login::EstadoCliente::ActualizarPuente
+            } else if lunar_agent::bundle_available()
+                && status.is_some_and(|s| s.ready_since(selected_ms, now, &pids)) {
                 login::EstadoCliente::Cargado(carga_dll::Modulo::MooClient)
             } else {
                 login::EstadoCliente::Cargando(carga_dll::Modulo::MooClient)

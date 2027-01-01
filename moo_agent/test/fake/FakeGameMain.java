@@ -1,7 +1,9 @@
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -21,12 +23,11 @@ public final class FakeGameMain {
         Path session = Paths.get(testRoot, "MooClient", "session.status");
         Files.createDirectories(session.getParent());
         AtomicBoolean sessionActive = new AtomicBoolean(true);
-        writeSession(session, true);
         Thread sessionHeartbeat = new Thread(() -> {
             while (sessionActive.get()) {
                 try {
                     writeSession(session, true);
-                    Thread.sleep(400);
+                    Thread.sleep(250);
                 } catch (InterruptedException stopped) {
                     Thread.currentThread().interrupt();
                     break;
@@ -36,7 +37,6 @@ public final class FakeGameMain {
             }
         }, "Synthetic MooClient session");
         sessionHeartbeat.setDaemon(true);
-        sessionHeartbeat.start();
         ave game = ave.A();
         game.h = new bew(1);
         game.h.C = true;
@@ -53,6 +53,22 @@ public final class FakeGameMain {
 
         Path status = Paths.get(testRoot, "MooClient", "bridge.status");
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        boolean ready = false;
+        while (System.nanoTime() < until) {
+            if (Files.isRegularFile(status)) {
+                String state = new String(Files.readAllBytes(status), StandardCharsets.UTF_8);
+                if (state.contains("protocol=2\nstate=ready") && counter(state, "world_ticks") > 0) {
+                    ready = true;
+                    break;
+                }
+            }
+            Thread.sleep(25);
+        }
+        if (!ready) throw new AssertionError("Bridge never became ready without an active HUD");
+        checkStopped(game, 0, "Startup with previously enabled switches");
+        writeSession(session, true);
+        sessionHeartbeat.start();
+        until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < until && game.h.y == 0.0f) {
             if (Files.isRegularFile(status)
                     && new String(Files.readAllBytes(status), StandardCharsets.UTF_8)
@@ -62,11 +78,13 @@ public final class FakeGameMain {
             Thread.sleep(25);
         }
         if (!(game.h.y < 0.0f)) throw new AssertionError("Aim Assist did not turn the camera");
-        if (game.h.turns < 1) throw new AssertionError("Aim Assist bypassed vanilla setAngles");
-        if (Math.abs(game.h.A - game.h.y) > 0.0001f
-                || Math.abs(game.h.B - game.h.z) > 0.0001f) {
-            throw new AssertionError("Aim Assist left previous camera angles out of sync");
-        }
+        game.gameThread.submit(() -> {
+            if (game.h.turns < 1) throw new AssertionError("Aim Assist bypassed vanilla setAngles");
+            if (Math.abs(game.h.A - game.h.y) > 0.0001f
+                    || Math.abs(game.h.B - game.h.z) > 0.0001f) {
+                throw new AssertionError("Aim Assist left previous camera angles out of sync");
+            }
+        }).get();
         String firstStatus = "";
         until = System.nanoTime() + TimeUnit.SECONDS.toNanos(7);
         while (System.nanoTime() < until) {
@@ -85,7 +103,7 @@ public final class FakeGameMain {
                     + firstStatus.replace('\n', ','));
         }
 
-        game.h.au = 10;
+        game.gameThread.submit(() -> game.h.au = 10).get();
         until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
         while (System.nanoTime() < until && game.h.jumps == 0) Thread.sleep(25);
         if (game.h.jumps != 1) throw new AssertionError("Jump Reset did not jump once");
@@ -122,25 +140,42 @@ public final class FakeGameMain {
         sessionActive.set(false);
         sessionHeartbeat.interrupt();
         sessionHeartbeat.join(1000);
+        if (sessionHeartbeat.isAlive()) throw new AssertionError("Heartbeat did not stop");
+        Thread.sleep(950);
+        checkStopped(game, 2, "Expired HUD after forced exit");
+        writeSession(session, true);
+        until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(650);
+        while (System.nanoTime() < until && game.h.y == 0) Thread.sleep(10);
+        if (game.h.y == 0) throw new AssertionError("Fresh HUD could not re-enable Aim Assist");
         writeSession(session, false);
-        Thread.sleep(250);
+        Thread.sleep(100);
+        checkStopped(game, 2, "Explicit close");
+        System.out.println("Synthetic game Aim Assist and Jump Reset passed (startup, forced exit, close)");
+    }
+
+    private static void checkStopped(ave game, int expectedJumps, String scenario) throws Exception {
         game.gameThread.submit(() -> {
-            game.h.y = 0.0f;
+            game.h.A = game.h.y = 0.0f;
             game.h.au = 0;
         }).get();
         Thread.sleep(100);
         game.gameThread.submit(() -> game.h.au = 10).get();
         Thread.sleep(250);
-        if (game.h.y != 0.0f || game.h.jumps != 2) {
-            throw new AssertionError("Closed MooClient session continued to aim or jump");
+        if (game.h.y != 0.0f || game.h.jumps != expectedJumps) {
+            throw new AssertionError(scenario + " allowed aiming or jumping");
         }
-        System.out.println("Synthetic game Aim Assist and Jump Reset passed");
+        game.gameThread.submit(() -> game.h.au = 0).get();
+        Thread.sleep(100);
     }
 
     private static void writeSession(Path session, boolean active) throws Exception {
-        Files.write(session, ("active=" + (active ? 1 : 0)
-                + "\npid=42\nupdated_ms=" + System.currentTimeMillis() + "\n")
+        Path temp = session.resolveSibling("session.status.tmp");
+        String pid = ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
+        Files.write(temp, ("active=" + (active ? 1 : 0)
+                + "\npid=42\ngame_pid=" + pid + "\naim=1\njump=1\nupdated_ms="
+                + System.currentTimeMillis() + "\n")
                 .getBytes(StandardCharsets.UTF_8));
+        Files.move(temp, session, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
     private static long counter(String status, String name) {
@@ -172,7 +207,7 @@ final class ave {
 abstract class pk {
     private final int id;
     public double s, t, u;
-    public float y, z, A, B, K;
+    public volatile float y, z, A, B, K;
     public int turns;
     public boolean C;
     public pk m;
@@ -206,7 +241,7 @@ abstract class pr extends pk {
 abstract class wn extends pr {
     public wl bA = new wl();
     public boolean spectator, using;
-    public int jumps;
+    public volatile int jumps;
     public Object team;
     wn(int id) { super(id); }
     public float aS() { return 1.62f; }
